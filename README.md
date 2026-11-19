@@ -43,7 +43,7 @@ The repository is a Cargo workspace with two crates:
 
 | Path | Contents |
 |------|----------|
-| `xiao-esp32s3-sense/src/board.rs` | Board pin map, `init()`, logger, PSRAM heap, user LED (on/off) |
+| `xiao-esp32s3-sense/src/board.rs` | Board pin map, I2C addresses, `init()`, logger, PSRAM heap, header and camera I2C buses, camera clock rate, user LED (on/off) |
 | `xiao-esp32s3-sense/src/led.rs` | User LED dimmed with LEDC PWM (13 bit, 5 kHz, gamma-corrected brightness) |
 | `xiao-esp32s3-sense/src/button.rs` | The BOOT button (GPIO0): debounced presses with hold time |
 | `xiao-esp32s3-sense/src/touch.rs` | Register-level touch sensor driver for the header pins (esp-hal has none for the S3) |
@@ -138,6 +138,30 @@ measures. Don't use `TrngSource::try_disable` for this: it leaves the hardware a
 
 Expected: `Ones: ... = 50.0x %`, `Byte chi-square: ... OK`, and a temperature that rises
 slowly after reset.
+
+### 05 — I2C scan and camera detection
+
+```bash
+cargo run --release --bin 05_i2c_scan
+```
+
+Scans the header I2C bus on D4 (SDA) / D5 (SCL), the Grove I2C of the XIAO expansion
+boards, and the camera bus (SCCB) on GPIO40 / GPIO39. The XIAO has no pull-ups on D4/D5,
+so the header bus only finds modules that bring their own (Grove modules do).
+
+The camera bus is scanned twice. Without the camera clock nothing answers. The OV3660
+only responds on SCCB while its master clock XCLK runs, which the LCD_CAM camera interface
+generates (20 MHz on GPIO10). With XCLK the camera shows up at 0x3C, and the demo reads its
+chip ID from the 16-bit registers 0x300A/0x300B. OV5640 and the OV2640 of older Sense
+boards (0x30, 8-bit registers) are recognised too.
+
+Expected:
+
+```text
+Camera bus, camera clock on (20 MHz on GPIO10):
+  0x3C: camera (OV3660 / OV5640)
+Camera chip ID 0x3660: OV3660 (3 MP)
+```
 
 ## Tests
 

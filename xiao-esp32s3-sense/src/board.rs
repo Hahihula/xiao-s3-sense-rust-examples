@@ -23,11 +23,50 @@
 //! has no battery voltage divider.
 
 use esp_hal::{
+    Blocking,
     clock::CpuClock,
     gpio::{Level, Output, OutputConfig},
-    peripherals::{GPIO21, PSRAM, Peripherals},
+    i2c::master::{Config as I2cConfig, ConfigError, I2c, Instance as I2cInstance},
+    peripherals::{GPIO5, GPIO6, GPIO21, GPIO39, GPIO40, PSRAM, Peripherals},
     psram::{Psram, PsramConfig, PsramMode, SpiRamFreq},
+    time::Rate,
 };
+
+/// 7-bit I2C addresses of the devices on the board.
+pub mod i2c_addr {
+    /// OV3660 camera on the camera bus (SCCB, GPIO40/39). Answers only while
+    /// the camera clock (XCLK) runs.
+    pub const OV3660: u8 = 0x3C;
+}
+
+/// Frequency of the camera master clock (XCLK on GPIO10), as in Seeed's and
+/// Espressif's examples for this board.
+pub const CAMERA_XCLK: Rate = Rate::from_mhz(20);
+
+/// Creates the I2C master on the header pins D4 (SDA, GPIO5) and D5 (SCL,
+/// GPIO6), the Grove I2C of the XIAO expansion boards, at 100 kHz.
+///
+/// The XIAO has no pull-ups on these pins: the connected module (Grove
+/// modules have them) or external resistors must provide them.
+pub fn i2c_header<'d>(
+    i2c: impl I2cInstance + 'd,
+    sda: GPIO5<'d>,
+    scl: GPIO6<'d>,
+) -> Result<I2c<'d, Blocking>, ConfigError> {
+    let config = I2cConfig::default().with_frequency(Rate::from_khz(100));
+    Ok(I2c::new(i2c, config)?.with_sda(sda).with_scl(scl))
+}
+
+/// Creates the I2C master for the camera's SCCB bus (SDA GPIO40, SCL GPIO39)
+/// at 100 kHz. The camera only answers while XCLK runs.
+pub fn i2c_camera<'d>(
+    i2c: impl I2cInstance + 'd,
+    sda: GPIO40<'d>,
+    scl: GPIO39<'d>,
+) -> Result<I2c<'d, Blocking>, ConfigError> {
+    let config = I2cConfig::default().with_frequency(Rate::from_khz(100));
+    Ok(I2c::new(i2c, config)?.with_sda(sda).with_scl(scl))
+}
 
 /// Initialises the HAL with the maximum CPU clock (240 MHz).
 ///
