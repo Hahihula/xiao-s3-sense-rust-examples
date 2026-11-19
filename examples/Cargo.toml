@@ -1,0 +1,28 @@
+[package]
+name         = "xiao-esp32s3-sense-examples"
+description  = "Demos for the Seeed XIAO ESP32-S3 Sense, built on the xiao-esp32s3-sense library"
+edition.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+publish      = false
+
+# Always built: hardware-independent modules, unit-tested on a PC:
+# `cargo +stable test -p xiao-esp32s3-sense-examples --lib --target <host>`.
+[dependencies]
+embassy-time = { workspace = true }
+
+# The demos and their helpers, only for the ESP32-S3.
+[target.'cfg(target_arch = "xtensa")'.dependencies]
+xiao-esp32s3-sense     = { workspace = true, features = ["log"] }
+esp-hal                = { workspace = true }
+esp-rtos               = { workspace = true }
+esp-bootloader-esp-idf = { workspace = true }
+esp-alloc              = { workspace = true }
+esp-backtrace          = { workspace = true }
+esp-println            = { workspace = true }
+log                    = { workspace = true }
+embassy-executor       = { workspace = true }
+critical-section       = { workspace = true }
+static_cell            = { workspace = true }

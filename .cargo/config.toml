@@ -1,0 +1,18 @@
+# Keep compilation settings in this file and user/runtime settings in `esp-config.toml`.
+include = ["esp-config.toml"]
+
+[target.xtensa-esp32s3-none-elf]
+runner = "espflash flash --monitor --chip esp32s3"
+# Only for the chip: on a host target (`cargo test --target ...`) this would
+# link the test binary without its C start-up code, and it would crash.
+rustflags = [
+  "-C", "link-arg=-nostartfiles",
+  # esp-hal's linker script maps IRAM code and data into one segment.
+  "-C", "link-arg=-Wl,--no-warn-rwx-segments",
+]
+
+[build]
+target = "xtensa-esp32s3-none-elf"
+
+[unstable]
+build-std = ["alloc", "core"]

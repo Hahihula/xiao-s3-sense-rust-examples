@@ -1,0 +1,4 @@
+[toolchain]
+# Pinned: the newer `esp` 1.99 nightly (2026-09-30) fails to link
+# ("l32r: literal placed after use" in `__pre_init`).
+channel = "esp-1.98.1"

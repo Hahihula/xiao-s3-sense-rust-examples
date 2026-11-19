@@ -1,0 +1,31 @@
+[package]
+name         = "xiao-esp32s3-sense"
+description  = "Board support for the Seeed XIAO ESP32-S3 Sense: pins, PSRAM, user LED, BOOT button, PDM microphone, OV3660 camera, microSD"
+edition.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+readme       = "../README.md"
+keywords     = ["esp32", "esp32s3", "embedded", "no-std", "board-support"]
+categories   = ["embedded", "no-std", "hardware-support"]
+
+[features]
+default = []
+# `board::init_logger()`: log through esp-println on the USB-Serial-JTAG
+# console. Off by default so a firmware picks its own console and logger.
+log = ["dep:esp-println"]
+
+# Always built: the hardware-independent modules, which are unit-tested on a
+# PC: `cargo +stable test -p xiao-esp32s3-sense --target <host>`.
+[dependencies]
+embassy-time = { workspace = true }
+
+# The drivers, only for the ESP32-S3.
+[target.'cfg(target_arch = "xtensa")'.dependencies]
+# `unstable`: the PSRAM, I2S, DMA, camera and LEDC drivers this crate uses are
+# still behind esp-hal's unstable feature in esp-hal 1.x. Pin esp-hal with `~`
+# in a firmware using this crate (as the workspace does).
+esp-hal     = { workspace = true }
+esp-alloc   = { workspace = true }
+esp-println = { workspace = true, optional = true }
