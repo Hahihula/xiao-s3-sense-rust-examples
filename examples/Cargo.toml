@@ -18,6 +18,12 @@ embassy-time = { workspace = true }
 xiao-esp32s3-sense     = { workspace = true, features = ["log"] }
 esp-hal                = { workspace = true }
 esp-rtos               = { workspace = true }
+esp-radio              = { workspace = true }
+embassy-net            = { workspace = true }
+embedded-io-async      = { workspace = true }
+sntpc                  = { workspace = true }
+sntpc-net-embassy      = { workspace = true }
+sntpc-time-embassy     = { workspace = true }
 esp-bootloader-esp-idf = { workspace = true }
 esp-alloc              = { workspace = true }
 esp-backtrace          = { workspace = true }

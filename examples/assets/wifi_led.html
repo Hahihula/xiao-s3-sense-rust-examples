@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XIAO ESP32-S3 Sense</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 26rem; margin: 2rem auto; padding: 0 1rem;
+         background: #111; color: #eee; }
+  h1 { font-size: 1.3rem; }
+  table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+  td { padding: .35rem 0; border-bottom: 1px solid #333; }
+  td:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  button { width: 100%; padding: 1rem; font-size: 1.1rem; border: 0; border-radius: .5rem;
+           cursor: pointer; background: #333; color: #eee; }
+  button.on { background: #f90; color: #111; }
+  #err { color: #f66; min-height: 1.2rem; }
+</style>
+</head>
+<body>
+<h1>XIAO ESP32-S3 Sense</h1>
+<button id="led">LED</button>
+<table>
+  <tr><td>Time (UTC)</td><td id="time">–</td></tr>
+  <tr><td>Uptime</td><td id="uptime">–</td></tr>
+  <tr><td>Wi-Fi signal</td><td id="rssi">–</td></tr>
+  <tr><td>Free heap</td><td id="heap">–</td></tr>
+</table>
+<div id="err"></div>
+<script>
+const $ = (id) => document.getElementById(id);
+let ledOn = false;
+
+function show(s) {
+  ledOn = s.led;
+  $("led").textContent = ledOn ? "LED is ON" : "LED is OFF";
+  $("led").className = ledOn ? "on" : "";
+  $("time").textContent = s.time || "not synced";
+  const t = s.uptime;
+  $("uptime").textContent =
+    `${Math.floor(t / 3600)} h ${Math.floor(t / 60) % 60} min ${t % 60} s`;
+  $("rssi").textContent = s.rssi ? `${s.rssi} dBm` : "–";
+  $("heap").textContent = `${Math.round(s.heap / 1024)} KiB`;
+  $("err").textContent = "";
+}
+
+async function call(url) {
+  try {
+    const r = await fetch(url);
+    show(await r.json());
+  } catch (e) {
+    $("err").textContent = "no connection to the board";
+  }
+}
+
+$("led").onclick = () => call(`/api/led?on=${ledOn ? 0 : 1}`);
+call("/api/status");
+setInterval(() => call("/api/status"), 2000);
+</script>
+</body>
+</html>

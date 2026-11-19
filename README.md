@@ -51,6 +51,10 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/temperature.rs` | On-chip temperature sensor: register-level port of ESP-IDF's S3 driver, measuring ranges, eFuse calibration |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
 | `examples/src/stats.rs` | Randomness statistics: bit count, byte chi-square, unbiased dice (host-tested) |
+| `examples/src/net.rs` | Wi-Fi station with reconnect and signal strength, embassy-net stack with DHCP, DNS check, NTP clock (`sntpc`) |
+| `examples/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers (host-tested) |
+| `examples/src/time.rs` | UTC dates from Unix time (host-tested) |
+| `examples/assets/wifi_led.html` | The page of demo 06 (embedded with `include_str!`) |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
 
@@ -162,6 +166,32 @@ Camera bus, camera clock on (20 MHz on GPIO10):
   0x3C: camera (OV3660 / OV5640)
 Camera chip ID 0x3660: OV3660 (3 MP)
 ```
+
+### 06 — Wi-Fi, DHCP, DNS, NTP and a web page
+
+```bash
+WIFI_SSID='my network' WIFI_PASSWORD='secret' cargo run --release --bin 06_wifi
+```
+
+Attach the U.FL antenna that comes with the board first. The ESP32-S3 supports 2.4 GHz
+networks only.
+
+Scans for access points (warns if the configured network isn't among them), connects,
+gets an address over DHCP, resolves a host name and gets the time over NTP. Then it
+serves a web page on port 80: a button switches the user LED, and the page shows the UTC
+time, uptime, Wi-Fi signal strength and free heap, refreshed every 2 s. Open the address
+from the log (`Open http://192.168.x.y/ in a browser`). The connection is re-established
+automatically if it drops.
+
+HTTP API: `GET /api/status` returns the state as JSON, `GET /api/led?on=1` (or `0`)
+switches the LED first.
+
+The credentials are read at build time from the `WIFI_SSID` and `WIFI_PASSWORD`
+environment variables (WPA2-Personal, or an open network with an empty password); they
+end up in the firmware image. Without `WIFI_SSID` the demo only scans.
+
+esp-radio's default scan listens only 10-20 ms per channel and misses access points; the
+demo uses 50-150 ms (ESP-IDF's default is up to 120 ms).
 
 ## Tests
 
