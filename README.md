@@ -46,6 +46,8 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/board.rs` | Board pin map, `init()`, logger, PSRAM heap, user LED (on/off) |
 | `xiao-esp32s3-sense/src/led.rs` | User LED dimmed with LEDC PWM (13 bit, 5 kHz, gamma-corrected brightness) |
 | `xiao-esp32s3-sense/src/button.rs` | The BOOT button (GPIO0): debounced presses with hold time |
+| `xiao-esp32s3-sense/src/touch.rs` | Register-level touch sensor driver for the header pins (esp-hal has none for the S3) |
+| `xiao-esp32s3-sense/src/touch_filter.rs` | Touch detection: baseline tracking with hysteresis (host-tested) |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
@@ -89,6 +91,35 @@ matrix, so duty 0 is off. The LED plays one of five patterns: blink, breathe,
 heartbeat, SOS in Morse code, candle flicker (from the hardware random number generator). A short
 press of **B** (BOOT) switches to the next pattern. A press of 1 s or more turns the LED off
 and on again. Every press is logged with its duration.
+
+### 02 — Capacitive touch
+
+```bash
+cargo run --release --bin 02_touch
+```
+
+Reads the touch sensor on D0-D5 and D8 (GPIO1-7). esp-hal has no touch driver for the
+ESP32-S3, so the board crate programs the touch FSM directly. Each pin is compared with a
+slowly adapting baseline: a touch is a rise of more than 10 % (100 per mille), a release a
+fall below 5 %. Every touch and release is logged, the raw counts and per-mille deviations
+are printed every two seconds, and the user LED is on while any pin is touched.
+
+Measured on the board: untouched pins read about 19 000-31 000 with ±10 counts of noise.
+A finger raises the count by 10 % (a light touch) to 100 % (a firm touch), while the
+neighbouring pin picks up at most 7 %.
+
+**D9 and D10 can't be used for touch with the Sense board attached.** They are the
+microSD MISO/MOSI lines, their counts run up to 0.25-3.6 million, and the touch FSM then
+stops scanning, which freezes the readings of all pins.
+
+## Tests
+
+The hardware-independent modules have unit tests that run on a PC. Give the host
+target explicitly and use stable Rust:
+
+```bash
+cargo +stable test -p xiao-esp32s3-sense --target aarch64-apple-darwin
+```
 
 ## License
 
