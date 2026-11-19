@@ -43,7 +43,9 @@ The repository is a Cargo workspace with two crates:
 
 | Path | Contents |
 |------|----------|
-| `xiao-esp32s3-sense/src/board.rs` | Board pin map, `init()`, logger, PSRAM heap, user LED |
+| `xiao-esp32s3-sense/src/board.rs` | Board pin map, `init()`, logger, PSRAM heap, user LED (on/off) |
+| `xiao-esp32s3-sense/src/led.rs` | User LED dimmed with LEDC PWM (13 bit, 5 kHz, gamma-corrected brightness) |
+| `xiao-esp32s3-sense/src/button.rs` | The BOOT button (GPIO0): debounced presses with hold time |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
@@ -75,6 +77,18 @@ cargo run --release --bin 00_bringup
 Prints chip revision, MAC addresses and eFuse memory info, writes and reads back the
 whole 8 MB PSRAM, maps it into the heap and blinks the orange user LED once per second.
 Expected: `PSRAM test: 0 bad words`, `Heap: 1 MiB allocation ... OK`.
+
+### 01 — User LED and BOOT button
+
+```bash
+cargo run --release --bin 01_led_button
+```
+
+The orange user LED is dimmed with LEDC PWM. Its active-low pin is inverted in the GPIO
+matrix, so duty 0 is off. The LED plays one of five patterns: blink, breathe,
+heartbeat, SOS in Morse code, candle flicker (from the hardware random number generator). A short
+press of **B** (BOOT) switches to the next pattern. A press of 1 s or more turns the LED off
+and on again. Every press is logged with its duration.
 
 ## License
 

@@ -24,5 +24,7 @@ esp-backtrace          = { workspace = true }
 esp-println            = { workspace = true }
 log                    = { workspace = true }
 embassy-executor       = { workspace = true }
+embassy-futures        = { workspace = true }
+embassy-sync           = { workspace = true }
 critical-section       = { workspace = true }
 static_cell            = { workspace = true }

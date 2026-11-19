@@ -13,3 +13,7 @@
 
 #[cfg(target_arch = "xtensa")]
 pub mod board;
+#[cfg(target_arch = "xtensa")]
+pub mod button;
+#[cfg(target_arch = "xtensa")]
+pub mod led;
