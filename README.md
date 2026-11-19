@@ -48,7 +48,9 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/button.rs` | The BOOT button (GPIO0): debounced presses with hold time |
 | `xiao-esp32s3-sense/src/touch.rs` | Register-level touch sensor driver for the header pins (esp-hal has none for the S3) |
 | `xiao-esp32s3-sense/src/touch_filter.rs` | Touch detection: baseline tracking with hysteresis (host-tested) |
+| `xiao-esp32s3-sense/src/temperature.rs` | On-chip temperature sensor: register-level port of ESP-IDF's S3 driver, measuring ranges, eFuse calibration |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
+| `examples/src/stats.rs` | Randomness statistics: bit count, byte chi-square, unbiased dice (host-tested) |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
 
@@ -112,13 +114,38 @@ neighbouring pin picks up at most 7 %.
 microSD MISO/MOSI lines, their counts run up to 0.25-3.6 million, and the touch FSM then
 stops scanning, which freezes the readings of all pins.
 
+### 04 — Temperature sensor and random number generator
+
+```bash
+cargo run --release --bin 04_temp_rng
+```
+
+First a check of the hardware random number generator, with SAR ADC noise mixed in
+(`TrngSource`), which makes it a true random generator: random words and a 128-bit key,
+the share of one bits and a byte chi-square over 1 MiB, the throughput (about 3 MiB/s),
+and 60 000 die rolls without modulo bias. Then the chip temperature every second, with
+min, max and average.
+
+esp-hal's `tsens` driver doesn't support the ESP32-S3, so the board crate has a port of
+ESP-IDF's driver, including the measuring ranges and the factory calibration from eFuse.
+It reports the **die** temperature, which on this small board is well above the room
+temperature: about 50 °C at 240 MHz with the radio off.
+
+**The temperature sensor and esp-hal's true random generator can't run at the same
+time.** `TrngSource` uses the temperature sensor as its noise input, and while it exists
+the sensor reads a constant around 5 °C. The demo drops the `TrngSource` before it
+measures. Don't use `TrngSource::try_disable` for this: it leaves the hardware as it is.
+
+Expected: `Ones: ... = 50.0x %`, `Byte chi-square: ... OK`, and a temperature that rises
+slowly after reset.
+
 ## Tests
 
 The hardware-independent modules have unit tests that run on a PC. Give the host
 target explicitly and use stable Rust:
 
 ```bash
-cargo +stable test -p xiao-esp32s3-sense --target aarch64-apple-darwin
+cargo +stable test --workspace --lib --target aarch64-apple-darwin
 ```
 
 ## License
