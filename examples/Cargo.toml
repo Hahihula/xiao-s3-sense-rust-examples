@@ -19,6 +19,8 @@ xiao-esp32s3-sense     = { workspace = true, features = ["log"] }
 esp-hal                = { workspace = true }
 esp-rtos               = { workspace = true }
 esp-radio              = { workspace = true }
+trouble-host           = { workspace = true }
+bt-hci                 = { workspace = true }
 embassy-net            = { workspace = true }
 embedded-io-async      = { workspace = true }
 sntpc                  = { workspace = true }

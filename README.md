@@ -193,6 +193,29 @@ end up in the firmware image. Without `WIFI_SSID` the demo only scans.
 esp-radio's default scan listens only 10-20 ms per channel and misses access points; the
 demo uses 50-150 ms (ESP-IDF's default is up to 120 ms).
 
+### 07 — Bluetooth LE GATT server
+
+```bash
+cargo run --release --bin 07_ble
+```
+
+Advertises as `XIAO-S3-Sense` (with the U.FL antenna attached) and offers one custom
+service, `b8f1a000-5c6e-4f6b-9d2a-1f3e5a7c9b00`, with two characteristics:
+
+| Characteristic | UUID | Access | Value |
+|---|---|---|---|
+| LED | `b8f1a001-…` | read, write | 1 byte: 0 = off, other = on |
+| BOOT presses | `b8f1a002-…` | read, notify | `u32` little endian, presses since start-up |
+
+Test with a BLE app such as nRF Connect: connect, write `01` / `00` to the LED
+characteristic, enable notifications on the BOOT presses characteristic and press **B**.
+After a disconnect the LED turns off and the board advertises again. The address is a
+static random address derived from the chip's Bluetooth MAC, so it stays the same across
+resets.
+
+The BLE host is [trouBLE](https://github.com/embassy-rs/trouble) 0.7, on top of
+esp-radio's controller.
+
 ## Tests
 
 The hardware-independent modules have unit tests that run on a PC. Give the host

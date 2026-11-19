@@ -15,7 +15,10 @@ xiao-esp32s3-sense = { path = "xiao-esp32s3-sense" }
 
 esp-hal = { version = "~1.2.2", features = ["esp32s3", "log-04", "unstable"] }
 esp-rtos = { version = "0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "esp32s3", "log-04"] }
-esp-radio = { version = "1.0.0-beta.1", features = ["esp-alloc", "esp32s3", "log-04", "unstable", "wifi"] }
+esp-radio = { version = "1.0.0-beta.1", features = ["ble", "esp-alloc", "esp32s3", "log-04", "unstable", "wifi"] }
+# BLE host (trouble-host 0.7 / bt-hci 0.9 match esp-radio 1.0.0-beta.1).
+trouble-host = { version = "0.7.0", features = ["gatt"] }
+bt-hci = "0.9.0"
 esp-bootloader-esp-idf = { version = "0.6.0", features = ["esp32s3", "log-04"] }
 esp-alloc = { version = "0.11.0", features = ["esp32s3"] }
 esp-backtrace = { version = "0.20.0", features = ["esp32s3", "panic-handler", "println"] }
