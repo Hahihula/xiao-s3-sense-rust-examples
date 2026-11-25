@@ -50,6 +50,8 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/touch_filter.rs` | Touch detection: baseline tracking with hysteresis (host-tested) |
 | `xiao-esp32s3-sense/src/temperature.rs` | On-chip temperature sensor: register-level port of ESP-IDF's S3 driver, measuring ranges, eFuse calibration |
 | `xiao-esp32s3-sense/src/microphone.rs` | PDM microphone: I2S0 PDM-to-PCM, 16-bit mono DMA ring buffer that restarts itself after an overflow |
+| `xiao-esp32s3-sense/src/camera.rs` | OV3660 camera: SCCB register access, init tables and JPEG frame sizes ported from esp32-camera, LCD_CAM capture with DMA into PSRAM |
+| `xiao-esp32s3-sense/src/jpeg.rs` | Finding complete JPEG frames in a capture, image size from the JPEG header (host-tested) |
 | `xiao-esp32s3-sense/src/sdcard.rs` | microSD in SPI mode: `embedded-sdmmc` card driver behind a `BlockDevice` wrapper that tolerates cards without a CSD checksum |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
 | `examples/src/level.rs` | Sound levels: DC blocker, RMS/peak in dBFS, text bar (host-tested) |
@@ -256,6 +258,36 @@ That card leaves the CRC7 field of its CSD register (which holds the capacity) a
 `embedded-sdmmc` rejects such cards with `RegisterReadError`, although every other access
 works. The board crate's `SdCard` therefore reads the CSD itself and skips the checksum
 test; the demo reports it as `(its CSD register has no valid CRC7)`.
+
+### 10 — OV3660 camera snapshot
+
+```bash
+cargo run --release --bin 10_camera_snapshot
+```
+
+Starts the 20 MHz camera clock, checks the sensor's ID (0x3660), configures it for
+640 x 480 JPEG (quality 12) and captures ten frames into a buffer in PSRAM. For each
+frame it logs the size, the image dimensions read from the JPEG header and the capture
+time, then the frame rate. With a FAT-formatted microSD card in the slot, the last frame
+is saved as `SNAPnnnn.JPG` (the first free number) to open on a PC.
+
+Measured on the board: frames of about 12 KB, about 100 ms per capture after the first.
+
+How it works:
+
+- The sensor's register tables and frame-size settings are ported from Espressif's
+  [esp32-camera](https://github.com/espressif/esp32-camera) driver (`ov3660.c` from the
+  OpenMV project, MIT; `ov3660_settings.h`, Apache-2.0). In JPEG mode the sensor runs a
+  10 MHz pixel clock.
+- esp-hal's LCD_CAM camera driver receives the 8-bit bus in data-enable mode (HREF gates
+  the data), as ESP-IDF does, and its DMA writes into a 510 KiB buffer in PSRAM.
+- The transfer only ends when the DMA has received the requested number of bytes, and it
+  starts at an arbitrary point in the stream. So each capture asks for about three times
+  the last frame's size and then picks the first complete JPEG (`FF D8 FF` ... `FF D9`)
+  out of the buffer.
+
+Frame sizes: QVGA, VGA, SVGA, XGA, HD (1280 x 720), UXGA and QXGA (2048 x 1536); change
+`FRAME_SIZE` and `QUALITY` in the demo.
 
 ## Tests
 
