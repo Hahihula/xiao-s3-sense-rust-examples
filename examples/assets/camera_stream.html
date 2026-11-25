@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XIAO ESP32-S3 Sense camera</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+  header { padding: .6rem 1rem; background: #222; display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; }
+  h1 { font-size: 1.1rem; margin: 0 1rem 0 0; }
+  label { display: flex; gap: .4rem; align-items: center; }
+  select, button, input { font: inherit; }
+  button { padding: .3rem .8rem; border-radius: .3rem; border: 0; background: #2a7; color: #fff; cursor: pointer; }
+  button.off { background: #555; }
+  main { display: flex; justify-content: center; padding: 1rem; }
+  img { max-width: 100%; height: auto; background: #000; min-height: 240px; min-width: 320px; }
+  #status { font-family: ui-monospace, monospace; font-size: .85rem; color: #9c9; padding: 0 1rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>XIAO ESP32-S3 Sense</h1>
+  <button id="play">Stop stream</button>
+  <a id="snap" href="/capture.jpg" download="snapshot.jpg"><button>Snapshot</button></a>
+  <label>Size
+    <select id="size">
+      <option value="qvga">320 x 240</option>
+      <option value="vga">640 x 480</option>
+      <option value="svga">800 x 600</option>
+      <option value="xga">1024 x 768</option>
+      <option value="hd">1280 x 720</option>
+      <option value="uxga">1600 x 1200</option>
+    </select>
+  </label>
+  <label>Quality
+    <input id="quality" type="range" min="4" max="63" step="1">
+    <span id="qv"></span>
+  </label>
+</header>
+<div id="status">...</div>
+<main><img id="view" alt="camera stream"></main>
+<script>
+const $ = (id) => document.getElementById(id);
+const view = $("view"), play = $("play");
+let playing = false;
+
+function start() {
+  view.src = "/stream?t=" + Date.now();
+  playing = true;
+  play.textContent = "Stop stream";
+  play.classList.remove("off");
+}
+function stop() {
+  view.src = "";
+  playing = false;
+  play.textContent = "Start stream";
+  play.classList.add("off");
+}
+play.onclick = () => (playing ? stop() : start());
+
+async function status() {
+  try {
+    const s = await (await fetch("/api/status")).json();
+    $("status").textContent =
+      `${s.width} x ${s.height}, quality ${s.quality} | ${s.fps.toFixed(1)} frames/s, ` +
+      `${(s.frame / 1024).toFixed(1)} KiB/frame | ${s.viewers} viewer(s) | ` +
+      `RSSI ${s.rssi} dBm | heap ${(s.heap / 1024).toFixed(0)} KiB | up ${s.uptime} s`;
+    return s;
+  } catch (e) {
+    $("status").textContent = "no connection";
+  }
+}
+
+async function configure() {
+  const q = $("quality").value;
+  $("qv").textContent = q;
+  await fetch(`/api/config?size=${$("size").value}&quality=${q}`);
+  status();
+}
+$("size").onchange = configure;
+$("quality").oninput = () => ($("qv").textContent = $("quality").value);
+$("quality").onchange = configure;
+
+status().then((s) => {
+  if (s) {
+    $("size").value = s.size;
+    $("quality").value = s.quality;
+    $("qv").textContent = s.quality;
+  }
+  start();
+});
+setInterval(status, 2000);
+</script>
+</body>
+</html>

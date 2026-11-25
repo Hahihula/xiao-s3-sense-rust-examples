@@ -122,6 +122,37 @@ impl FrameSize {
         }
     }
 
+    /// All sizes, smallest first.
+    pub const ALL: [FrameSize; 7] = [
+        FrameSize::Qvga,
+        FrameSize::Vga,
+        FrameSize::Svga,
+        FrameSize::Xga,
+        FrameSize::Hd,
+        FrameSize::Uxga,
+        FrameSize::Qxga,
+    ];
+
+    /// Lower-case name, as in esp32-camera (`"vga"`, `"hd"`, ...).
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            FrameSize::Qvga => "qvga",
+            FrameSize::Vga => "vga",
+            FrameSize::Svga => "svga",
+            FrameSize::Xga => "xga",
+            FrameSize::Hd => "hd",
+            FrameSize::Uxga => "uxga",
+            FrameSize::Qxga => "qxga",
+        }
+    }
+
+    /// The size called `name` (see [`FrameSize::name`]).
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.name() == name)
+    }
+
     /// The sensor window for the frame's aspect ratio (`ratio_table`).
     const fn window(self) -> Window {
         match self {
@@ -280,7 +311,15 @@ impl<'d> Ov3660<'d> {
         // set_pixformat(JPEG).
         self.write_table(JPEG_REGS).await?;
         self.set_frame_size(size)?;
-        // set_quality().
+        self.set_quality(quality)
+    }
+
+    /// Sets the JPEG quality, 0 (best) to 63 (smallest files).
+    ///
+    /// # Errors
+    ///
+    /// If the register write isn't acknowledged.
+    pub fn set_quality(&mut self, quality: u8) -> Result<(), I2cError> {
         self.write(COMPRESSION_CTRL07, quality & 0x3F)
     }
 
@@ -305,7 +344,11 @@ impl<'d> Ov3660<'d> {
     }
 
     /// esp32-camera's `set_framesize()` for JPEG with a 20 MHz XCLK.
-    fn set_frame_size(&mut self, size: FrameSize) -> Result<(), I2cError> {
+    ///
+    /// # Errors
+    ///
+    /// If a register write isn't acknowledged.
+    pub fn set_frame_size(&mut self, size: FrameSize) -> Result<(), I2cError> {
         let (w, h) = size.size();
         let win = size.window();
         let binning = w <= win.max_w / 2 && h <= win.max_h / 2;
@@ -428,6 +471,20 @@ impl<'d> Camera<'d> {
     /// The sensor, for register access.
     pub fn sensor(&mut self) -> &mut Ov3660<'d> {
         &mut self.sensor
+    }
+
+    /// Switches to another frame size and JPEG quality without resetting the
+    /// sensor, as esp32-camera's `set_framesize` does. The first frames after
+    /// a switch may still have the old size.
+    ///
+    /// # Errors
+    ///
+    /// If a register write isn't acknowledged.
+    pub fn configure(&mut self, size: FrameSize, quality: u8) -> Result<(), Error> {
+        self.sensor.set_frame_size(size)?;
+        self.sensor.set_quality(quality)?;
+        self.len = capture_len(usize::from(size.size().0) * usize::from(size.size().1) / 8);
+        Ok(())
     }
 
     /// Captures until the buffer holds a complete JPEG frame and returns it.

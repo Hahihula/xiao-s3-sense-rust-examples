@@ -96,9 +96,53 @@ pub fn response_header<'a>(
     )
 }
 
+/// Separates the parts of an MJPEG stream.
+pub const MJPEG_BOUNDARY: &str = "frame";
+
+/// The header of an MJPEG stream (`multipart/x-mixed-replace`): browsers
+/// show each part, a JPEG image, in place of the previous one. The parts
+/// follow with [`mjpeg_part_header`]; the stream ends when the connection
+/// closes.
+pub fn mjpeg_header(buf: &mut [u8]) -> Option<&[u8]> {
+    format(
+        buf,
+        format_args!(
+            "HTTP/1.1 200 OK\r\n\
+             Content-Type: multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}\r\n\
+             Cache-Control: no-store\r\nConnection: close\r\n\r\n"
+        ),
+    )
+}
+
+/// The boundary and header before a `jpeg_len`-byte JPEG in an MJPEG stream.
+/// The image is followed by `\r\n`.
+pub fn mjpeg_part_header(buf: &mut [u8], jpeg_len: usize) -> Option<&[u8]> {
+    format(
+        buf,
+        format_args!(
+            "--{MJPEG_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: {jpeg_len}\r\n\r\n"
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mjpeg() {
+        let mut buf = [0u8; 160];
+        let h = core::str::from_utf8(mjpeg_header(&mut buf).unwrap()).unwrap();
+        assert!(h.contains("multipart/x-mixed-replace; boundary=frame\r\n"));
+        assert!(h.ends_with("\r\n\r\n"));
+
+        let mut buf = [0u8; 96];
+        let p = core::str::from_utf8(mjpeg_part_header(&mut buf, 12345).unwrap()).unwrap();
+        assert_eq!(
+            p,
+            "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: 12345\r\n\r\n"
+        );
+    }
 
     #[test]
     fn request_line() {
