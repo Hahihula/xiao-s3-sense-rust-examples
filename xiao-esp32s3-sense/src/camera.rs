@@ -8,11 +8,13 @@
 //! - The LCD_CAM peripheral generates the 20 MHz master clock XCLK (GPIO10)
 //!   and receives the 8-bit DVP stream (PCLK GPIO13, VSYNC GPIO38, HREF
 //!   GPIO47, data GPIO15/17/18/16/14/12/11/48) in data-enable mode, as
-//!   ESP-IDF's `ll_cam` does on the S3. The DMA writes it into one buffer in
-//!   PSRAM.
-//! - A capture starts at an arbitrary point in the stream; [`Camera::capture`]
-//!   returns the first complete JPEG frame in the buffer
-//!   ([`crate::jpeg::find_frame`]).
+//!   ESP-IDF's `ll_cam` does on the S3.
+//! - The DMA streams continuously into a small ring buffer in internal RAM
+//!   ([`RING_BYTES`]). [`Camera::capture`] drains it and cuts out the next
+//!   complete JPEG ([`crate::jpeg::FrameAssembler`]) into a frame buffer in
+//!   PSRAM, so every frame the sensor sends can be used. When the ring
+//!   overflows because nobody drained it, the camera stops; the next capture
+//!   restarts it.
 
 use core::alloc::Layout;
 
@@ -20,14 +22,11 @@ use embassy_time::{Duration, Instant, Timer};
 use esp_alloc::MemoryCapability;
 use esp_hal::{
     Blocking,
-    dma::{
-        BurstConfig, DmaDescriptor, DmaRxBuf, ExternalBurstConfig, aligned::DmaAlignedMut,
-        aligned::InternalMemory,
-    },
+    dma::{DmaDescriptor, DmaRxStreamBuf, aligned::InternalMemory},
     i2c::master::{Error as I2cError, I2c},
     lcd_cam::{
         CamDmaRxChannel, LcdCam,
-        cam::{self, Camera as Dvp, Config as DvpConfig},
+        cam::{self, Camera as Dvp, CameraTransfer, Config as DvpConfig},
     },
     peripherals::{
         GPIO10, GPIO11, GPIO12, GPIO13, GPIO14, GPIO15, GPIO16, GPIO17, GPIO18, GPIO38, GPIO47,
@@ -36,19 +35,24 @@ use esp_hal::{
 };
 use static_cell::ConstStaticCell;
 
-use crate::{board::CAMERA_XCLK, board::i2c_addr, jpeg};
+use crate::{board::CAMERA_XCLK, board::i2c_addr, jpeg::FrameAssembler};
 
-/// Bytes per DMA descriptor: the largest multiple of the 64-byte PSRAM burst
-/// that fits a descriptor.
-const CHUNK: usize = 4096 - 64;
-const DESCRIPTORS: usize = 130;
-/// Size of the capture buffer in PSRAM (510 KiB, a whole number of DMA
-/// chunks): room for a few large JPEG frames.
-pub const BUFFER_BYTES: usize = DESCRIPTORS * CHUNK;
+/// Bytes per DMA descriptor of the ring (at most 4095, a multiple of 4).
+const RING_CHUNK: usize = 4000;
+const RING_DESCRIPTORS: usize = 12;
+/// Size of the DMA ring buffer in internal RAM (about 47 KiB). The sensor
+/// sends up to 10 MB/s during a line, so the ring must be drained every few
+/// milliseconds.
+pub const RING_BYTES: usize = RING_CHUNK * RING_DESCRIPTORS;
+/// Size of the frame buffer in PSRAM: the largest JPEG frame
+/// [`Camera::capture`] returns. UXGA at quality 10 is about 250 KiB.
+pub const MAX_FRAME_BYTES: usize = 512 * 1024;
 /// The PID in registers 0x300A/0x300B.
 pub const OV3660_PID: u16 = 0x3660;
 /// How long a capture may take before it is given up.
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(3);
+/// How often a capture checks the ring for new data.
+const POLL: Duration = Duration::from_micros(250);
 
 /// The camera's parallel-bus pins. [`camera_pins!`](crate::camera_pins)
 /// fills it in from the peripherals.
@@ -204,7 +208,7 @@ pub enum Error {
     WrongSensor(u16),
     /// The LCD_CAM configuration was rejected.
     Config(cam::ConfigError),
-    /// The capture buffer couldn't be allocated in PSRAM (is PSRAM in the heap?).
+    /// The frame buffer couldn't be allocated in PSRAM (is PSRAM in the heap?).
     NoMemory,
     /// The DMA rejected the buffer or the transfer.
     Dma(esp_hal::dma::DmaError),
@@ -397,24 +401,33 @@ impl<'d> Ov3660<'d> {
     }
 }
 
-/// The camera: sensor plus LCD_CAM receiver with its PSRAM capture buffer.
+/// The receiver's state.
+enum State<'d> {
+    /// Not receiving.
+    Idle(Dvp<'d>, DmaRxStreamBuf),
+    /// Streaming into the ring buffer.
+    Running(CameraTransfer<'d, DmaRxStreamBuf>),
+    /// Lost after a failed restart (never happens in practice).
+    Broken,
+}
+
+/// The camera: sensor plus LCD_CAM receiver streaming into a DMA ring in
+/// internal RAM, and a frame buffer in PSRAM.
 pub struct Camera<'d> {
     sensor: Ov3660<'d>,
-    /// `None` only after a failed capture left them unrecoverable.
-    dvp: Option<Dvp<'d>>,
-    buf: Option<DmaRxBuf>,
-    /// Bytes a capture receives: about three frames, adapted to the frame
-    /// size seen ([`capture_len`]). The transfer only ends when this much has
-    /// arrived, so it decides how long a capture takes.
-    len: usize,
+    state: State<'d>,
+    frame: &'static mut [u8],
+    assembler: FrameAssembler,
+    /// Times the stream stopped because the ring overflowed.
+    restarts: u32,
 }
 
 impl<'d> Camera<'d> {
     /// Starts XCLK, checks the sensor's PID and configures it for JPEG at
     /// `size` and `quality` (see [`Ov3660::init_jpeg`]). PSRAM must already
-    /// be in the heap ([`crate::board::psram_heap`]): the capture buffer of
-    /// [`BUFFER_BYTES`] is allocated there. Call at most once (the DMA
-    /// descriptors are static).
+    /// be in the heap ([`crate::board::psram_heap`]): the frame buffer of
+    /// [`MAX_FRAME_BYTES`] is allocated there. Call at most once (the DMA
+    /// ring and its descriptors are static).
     ///
     /// # Errors
     ///
@@ -429,7 +442,7 @@ impl<'d> Camera<'d> {
         quality: u8,
     ) -> Result<Self, Error> {
         let lcd_cam = LcdCam::new(lcd_cam);
-        // As in ESP-IDF: data-enable mode, frames end on VSYNC, VSYNC filter.
+        // As in ESP-IDF: data-enable mode, VSYNC filter.
         let config = DvpConfig::default()
             .with_frequency(CAMERA_XCLK)
             .with_vsync_filter_threshold(cam::VsyncFilterThreshold::Four);
@@ -460,11 +473,10 @@ impl<'d> Camera<'d> {
 
         Ok(Self {
             sensor,
-            dvp: Some(dvp),
-            buf: Some(capture_buffer()?),
-            // A first guess: JPEG frames are rarely larger than 1/8 byte per
-            // pixel. If they are, `capture` grows the length.
-            len: capture_len(usize::from(size.size().0) * usize::from(size.size().1) / 8),
+            state: State::Idle(dvp, ring_buffer()?),
+            frame: frame_buffer()?,
+            assembler: FrameAssembler::new(),
+            restarts: 0,
         })
     }
 
@@ -483,15 +495,30 @@ impl<'d> Camera<'d> {
     pub fn configure(&mut self, size: FrameSize, quality: u8) -> Result<(), Error> {
         self.sensor.set_frame_size(size)?;
         self.sensor.set_quality(quality)?;
-        self.len = capture_len(usize::from(size.size().0) * usize::from(size.size().1) / 8);
         Ok(())
     }
 
-    /// Captures until the buffer holds a complete JPEG frame and returns it.
+    /// How often the stream was restarted because the ring buffer
+    /// overflowed: between captures (normal when frames aren't needed
+    /// continuously) or because the ring wasn't drained fast enough.
+    #[must_use]
+    pub fn restarts(&self) -> u32 {
+        self.restarts
+    }
+
+    /// JPEG frames dropped because they were larger than
+    /// [`MAX_FRAME_BYTES`].
+    #[must_use]
+    pub fn dropped(&self) -> u32 {
+        self.assembler.dropped()
+    }
+
+    /// Returns the next complete JPEG frame from the stream.
     ///
-    /// A capture receives about three times the last frame's size (at first
-    /// an estimate from the frame size), which takes about three frame times
-    /// and always holds one complete frame.
+    /// Called in a loop, it returns every frame the sensor sends. After a
+    /// pause the stream has stopped (the ring overflowed); it is restarted
+    /// and the first complete frame after that is returned, so a frame is
+    /// never older than the ring buffer's few milliseconds of data.
     ///
     /// # Errors
     ///
@@ -499,88 +526,88 @@ impl<'d> Camera<'d> {
     /// errors, or [`Error::Broken`] after an unrecoverable error.
     pub async fn capture(&mut self) -> Result<&[u8], Error> {
         let started = Instant::now();
-        loop {
-            let dvp = self.dvp.take().ok_or(Error::Broken)?;
-            let mut buf = self.buf.take().ok_or(Error::Broken)?;
-            buf.set_length(self.len);
-            let transfer = match dvp.receive(buf) {
-                Ok(t) => t,
-                Err((e, dvp, buf)) => {
-                    self.dvp = Some(dvp);
-                    self.buf = Some(buf);
-                    return Err(Error::Dma(e));
-                }
-            };
-            // The camera stops when the DMA has received `len` bytes.
-            let mut timed_out = false;
-            while !transfer.is_done() {
-                if started.elapsed() > CAPTURE_TIMEOUT {
-                    timed_out = true;
-                    break;
-                }
-                Timer::after_millis(2).await;
-            }
-            let (dvp, buf) = if timed_out {
-                transfer.stop()
-            } else {
-                let (_result, dvp, buf) = transfer.wait();
-                (dvp, buf)
-            };
-            self.dvp = Some(dvp);
-            self.buf = Some(buf);
-            if timed_out {
+        let len = loop {
+            if started.elapsed() > CAPTURE_TIMEOUT {
                 return Err(Error::Timeout);
             }
-
-            let received = self.received();
-            if let Some(range) = jpeg::find_frame(received) {
-                self.len = capture_len(range.len());
-                let buf = self.buf.as_ref().ok_or(Error::Broken)?;
-                return Ok(&buf.as_slice()[range]);
+            self.ensure_running()?;
+            let State::Running(transfer) = &mut self.state else {
+                return Err(Error::Broken);
+            };
+            let data = transfer.peek();
+            if data.is_empty() {
+                Timer::after(POLL).await;
+                continue;
             }
-            // No complete frame: the frames got larger. Receive more.
-            self.len = (self.len * 2).min(BUFFER_BYTES);
-        }
+            let (used, frame) = self.assembler.push(self.frame, data);
+            transfer.consume(used);
+            if let Some(len) = frame {
+                break len;
+            }
+        };
+        Ok(&self.frame[..len])
     }
 
-    fn received(&self) -> &[u8] {
-        match &self.buf {
-            Some(buf) => &buf.as_slice()[..buf.number_of_received_bytes().min(buf.len())],
-            None => &[],
+    /// Starts the stream if it isn't running, or restarts it if it stopped.
+    fn ensure_running(&mut self) -> Result<(), Error> {
+        match &self.state {
+            State::Running(transfer) if !transfer.is_done() => return Ok(()),
+            State::Broken => return Err(Error::Broken),
+            _ => {}
+        }
+        let (dvp, buf) = match core::mem::replace(&mut self.state, State::Broken) {
+            State::Running(transfer) => {
+                self.restarts = self.restarts.wrapping_add(1);
+                transfer.stop()
+            }
+            State::Idle(dvp, buf) => (dvp, buf),
+            State::Broken => return Err(Error::Broken),
+        };
+        // The data after the gap doesn't continue the partial frame.
+        self.assembler.reset();
+        match dvp.receive(buf) {
+            Ok(transfer) => {
+                self.state = State::Running(transfer);
+                Ok(())
+            }
+            Err((e, dvp, buf)) => {
+                self.state = State::Idle(dvp, buf);
+                Err(Error::Dma(e))
+            }
         }
     }
 }
 
-/// Capture length for frames of `frame` bytes: three frames, in whole DMA
-/// chunks (multiples of the 64-byte PSRAM burst), within the buffer.
-fn capture_len(frame: usize) -> usize {
-    (frame * 3).div_ceil(CHUNK).clamp(4, DESCRIPTORS) * CHUNK
+/// The DMA ring buffer in internal RAM, with its static descriptors.
+fn ring_buffer() -> Result<DmaRxStreamBuf, Error> {
+    static DESCRIPTORS: ConstStaticCell<InternalMemory<[DmaDescriptor; RING_DESCRIPTORS]>> =
+        ConstStaticCell::new(InternalMemory::new(
+            [DmaDescriptor::EMPTY; RING_DESCRIPTORS],
+        ));
+    static RING: ConstStaticCell<InternalMemory<[u8; RING_BYTES]>> =
+        ConstStaticCell::new(InternalMemory::new([0; RING_BYTES]));
+
+    DmaRxStreamBuf::new(
+        DESCRIPTORS.take().get_mut().unsize(),
+        RING.take().get_mut().unsize(),
+    )
+    .map_err(Error::DmaBuf)
 }
 
-/// Allocates the capture buffer in PSRAM and wraps it with the static DMA
-/// descriptors.
-fn capture_buffer() -> Result<DmaRxBuf, Error> {
-    static DESCRIPTOR_LIST: ConstStaticCell<InternalMemory<[DmaDescriptor; DESCRIPTORS]>> =
-        ConstStaticCell::new(InternalMemory::new([DmaDescriptor::EMPTY; DESCRIPTORS]));
-
-    let layout = Layout::from_size_align(BUFFER_BYTES, 64).map_err(|_| Error::NoMemory)?;
+/// Allocates the frame buffer in PSRAM.
+fn frame_buffer() -> Result<&'static mut [u8], Error> {
+    let layout = Layout::from_size_align(MAX_FRAME_BYTES, 4).map_err(|_| Error::NoMemory)?;
     // SAFETY: the layout has a non-zero size.
     let ptr = unsafe { esp_alloc::HEAP.alloc_caps(MemoryCapability::External.into(), layout) };
     if ptr.is_null() {
         return Err(Error::NoMemory);
     }
-    // SAFETY: a fresh allocation of BUFFER_BYTES that is never freed, so it
-    // can be borrowed for 'static.
-    let buffer: &'static mut [u8] = unsafe { core::slice::from_raw_parts_mut(ptr, BUFFER_BYTES) };
-
-    let descriptors = DESCRIPTOR_LIST.take().get_mut().unsize();
-    let buffer = DmaAlignedMut::new(buffer).map_err(Error::DmaBuf)?;
-    DmaRxBuf::new_with_config(
-        descriptors,
-        buffer,
-        BurstConfig::from(ExternalBurstConfig::Size64),
-    )
-    .map_err(Error::DmaBuf)
+    // SAFETY: a fresh allocation of MAX_FRAME_BYTES, zeroed before use and
+    // never freed, so it can be borrowed for 'static.
+    unsafe {
+        ptr.write_bytes(0, MAX_FRAME_BYTES);
+        Ok(core::slice::from_raw_parts_mut(ptr, MAX_FRAME_BYTES))
+    }
 }
 
 // --- Registers and tables, from esp32-camera's ov3660_regs.h / ov3660_settings.h ---

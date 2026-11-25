@@ -12,6 +12,9 @@
 
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
 // Hardware-independent, tested on the host.
 pub mod jpeg;
 pub mod touch_filter;

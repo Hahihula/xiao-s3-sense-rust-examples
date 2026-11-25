@@ -55,7 +55,7 @@ use esp_backtrace as _;
 use log::{info, warn};
 use xiao_esp32s3_sense::{
     board,
-    camera::{Camera, FrameSize},
+    camera::{Camera, FrameSize, MAX_FRAME_BYTES},
     camera_pins,
 };
 use xiao_esp32s3_sense_examples::{demo::halt, http, net};
@@ -69,8 +69,8 @@ const SERVERS: usize = 3;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// No frame for this long means the camera is stuck.
 const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
-/// Largest frame passed on; UXGA at quality 10 is about 250 KiB.
-const MAX_FRAME: usize = 384 * 1024;
+/// Largest frame passed on, as large as the camera's frame buffer.
+const MAX_FRAME: usize = MAX_FRAME_BYTES;
 
 const START_SIZE: FrameSize = FrameSize::Vga;
 const START_QUALITY: u8 = 12;
@@ -106,6 +106,8 @@ static SIZE: AtomicU8 = AtomicU8::new(1); // index into SIZES
 static QUALITY: AtomicU8 = AtomicU8::new(START_QUALITY);
 static FPS_X10: AtomicU32 = AtomicU32::new(0);
 static FRAME_LEN: AtomicU32 = AtomicU32::new(0);
+/// Stream restarts after a ring overflow, see `Camera::restarts`.
+static RESTARTS: AtomicU32 = AtomicU32::new(0);
 
 type FrameReceiver = Receiver<'static, CriticalSectionRawMutex, u32, SERVERS>;
 
@@ -174,11 +176,12 @@ async fn main(spawner: Spawner) -> ! {
         Timer::after(Duration::from_secs(10)).await;
         let fps = FPS_X10.load(Ordering::Relaxed);
         info!(
-            "{} viewer(s) | {}.{} frames/s, {} KiB/frame | RSSI {} dBm | free heap {} KiB",
+            "{} viewer(s) | {}.{} frames/s, {} KiB/frame, {} stream restarts | RSSI {} dBm | free heap {} KiB",
             VIEWERS.load(Ordering::Relaxed),
             fps / 10,
             fps % 10,
             FRAME_LEN.load(Ordering::Relaxed) / 1024,
+            RESTARTS.load(Ordering::Relaxed),
             net::rssi().unwrap_or(0),
             esp_alloc::HEAP.free() / 1024
         );
@@ -255,6 +258,7 @@ async fn camera_task(mut camera: Camera<'static>) {
             frame.seq = seq;
         }
         FRAME_LEN.store(jpeg.len() as u32, Ordering::Relaxed);
+        RESTARTS.store(camera.restarts(), Ordering::Relaxed);
         NEW_FRAME.sender().send(seq);
 
         window_frames += 1;

@@ -271,7 +271,8 @@ frame it logs the size, the image dimensions read from the JPEG header and the c
 time, then the frame rate. With a FAT-formatted microSD card in the slot, the last frame
 is saved as `SNAPnnnn.JPG` (the first free number) to open on a PC.
 
-Measured on the board: frames of about 12 KB, about 100 ms per capture after the first.
+Measured on the board: frames of about 21 KB at quality 12, 35 ms per frame after the
+first, which is the sensor's own rate (25.7 frames/s).
 
 How it works:
 
@@ -280,11 +281,13 @@ How it works:
   OpenMV project, MIT; `ov3660_settings.h`, Apache-2.0). In JPEG mode the sensor runs a
   10 MHz pixel clock.
 - esp-hal's LCD_CAM camera driver receives the 8-bit bus in data-enable mode (HREF gates
-  the data), as ESP-IDF does, and its DMA writes into a 510 KiB buffer in PSRAM.
-- The transfer only ends when the DMA has received the requested number of bytes, and it
-  starts at an arbitrary point in the stream. So each capture asks for about three times
-  the last frame's size and then picks the first complete JPEG (`FF D8 FF` ... `FF D9`)
-  out of the buffer.
+  the data), as ESP-IDF does. Its DMA streams continuously into a 47 KiB ring buffer in
+  internal RAM (esp-hal's `DmaRxStreamBuf`).
+- `Camera::capture` drains the ring every 250 µs and cuts the next complete JPEG
+  (`FF D8` ... `FF D9`) out of the stream into a 512 KiB frame buffer in PSRAM
+  (`jpeg::FrameAssembler`, unit-tested). Called in a loop it returns every frame.
+- When nobody drains the ring, it fills up and the camera stops. The next capture
+  restarts it and returns the first complete frame after that, so a frame is never stale.
 
 Frame sizes: QVGA, VGA, SVGA, XGA, HD (1280 x 720), UXGA and QXGA (2048 x 1536); change
 `FRAME_SIZE` and `QUALITY` in the demo.
@@ -317,6 +320,42 @@ Notes:
   `set_rtc_fastmem_pd_en(false)`, so the counters survive.
 - BOOT (GPIO0) wakes the chip through the low-power path (`WakeupConfig::with_low_power_path`)
   on a low level, with its pull-up kept on during the sleep.
+
+### 12 — Camera web streamer (MJPEG)
+
+```bash
+WIFI_SSID='my network' WIFI_PASSWORD='secret' cargo run --release --bin 12_camera_stream
+```
+
+Connects to Wi-Fi (as in demo 06) and serves the live camera view on port 80. Open the
+address from the console (`Open http://.../`) in a browser. The page has the live
+stream, start/stop, a snapshot download, the frame size (320 x 240 up to 1600 x 1200) and
+a JPEG quality slider. Its status line shows the frame rate, frame size, viewers, signal
+strength and free heap.
+
+Measured on the board: 28 frames/s at 640 x 480 and 14 frames/s at 1600 x 1200.
+
+HTTP API:
+
+| Request | Answer |
+|---|---|
+| `GET /` | the page |
+| `GET /stream` | MJPEG stream (`multipart/x-mixed-replace`); also plays in VLC or `ffplay` |
+| `GET /capture.jpg` | one fresh JPEG |
+| `GET /api/status` | settings and statistics as JSON |
+| `GET /api/config?size=vga&quality=12` | sizes `qvga`, `vga`, `svga`, `xga`, `hd`, `uxga`; quality 4 (best) to 63 |
+
+How it works:
+
+- A camera task captures only while someone watches (a stream or a snapshot request) and
+  copies each frame into a shared buffer in PSRAM, announcing it through an
+  `embassy_sync::watch::Watch`.
+- Three server tasks answer connections. Each copies the latest frame into its own PSRAM
+  buffer before sending, so a slow viewer doesn't hold up the camera or the others.
+- Frame size and quality change at run time without a sensor reset
+  (`Camera::configure`).
+- Every 10 s the console logs viewers, frame rate, frame size and stream restarts. Restarts
+  count while nobody watches; they should not grow during a stream.
 
 ## Tests
 
