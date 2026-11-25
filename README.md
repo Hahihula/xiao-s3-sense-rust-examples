@@ -289,6 +289,35 @@ How it works:
 Frame sizes: QVGA, VGA, SVGA, XGA, HD (1280 x 720), UXGA and QXGA (2048 x 1536); change
 `FRAME_SIZE` and `QUALITY` in the demo.
 
+### 11 — Deep sleep with timer and button wake-up
+
+```bash
+cargo run --release --bin 11_deep_sleep
+```
+
+Every wake-up from deep sleep resets the chip. On each boot the demo counts the boot and
+the time spent awake in RTC fast memory (`#[esp_hal::ram(unstable(rtc_fast, persistent))]`),
+reads what woke it (power-on, the timer or the BOOT button), appends a line to
+`SLEEPLOG.TXT` on the microSD card, stays awake for 5 s and sleeps for 20 s. Press **B**
+(BOOT) to wake it early.
+
+```text
+boot 2: woken by timer, awake 7 s in total before this boot
+reset reason Some(CoreDeepSleep), wake-up sources WakeupReason(EnumSet(Timer))
+Appended to SLEEPLOG.TXT on the SD card (2 lines now)
+```
+
+Notes:
+
+- The USB console disappears during deep sleep and comes back with every wake-up. A
+  monitor that resets the chip when it connects (`cargo run`, `espflash monitor`) turns
+  every wake-up into a fresh boot, so the log on the card is the reliable record.
+- To flash while the board sleeps, hold **B** and press **R**.
+- `RtcSleepConfig::deep()` powers RTC fast memory down; the demo keeps it powered with
+  `set_rtc_fastmem_pd_en(false)`, so the counters survive.
+- BOOT (GPIO0) wakes the chip through the low-power path (`WakeupConfig::with_low_power_path`)
+  on a low level, with its pull-up kept on during the sleep.
+
 ## Tests
 
 The hardware-independent modules have unit tests that run on a PC. Give the host
