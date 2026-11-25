@@ -1,10 +1,10 @@
 //! App-level helpers for the demos: start-up and halting (`demo`), Wi-Fi,
-//! DHCP, DNS and NTP (`net`), minimal HTTP (`http`), UTC dates (`time`) and
-//! randomness statistics (`stats`). Kept out of the `xiao-esp32s3-sense`
+//! DHCP, DNS and NTP (`net`), minimal HTTP (`http`), UTC dates (`time`),
+//! sound levels (`level`) and randomness statistics (`stats`). Kept out of the `xiao-esp32s3-sense`
 //! library so a firmware using the board doesn't pull in what only the demos
 //! need.
 //!
-//! `http`, `stats` and `time` are hardware-independent and also build for a
+//! `http`, `level`, `stats` and `time` are hardware-independent and also build for a
 //! PC, where they are unit-tested: `cargo +stable test -p xiao-esp32s3-sense-examples --lib
 //! --target <host triple>`.
 
@@ -12,6 +12,7 @@
 
 // Hardware-independent, tested on the host.
 pub mod http;
+pub mod level;
 pub mod stats;
 pub mod time;
 

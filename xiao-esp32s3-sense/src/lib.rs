@@ -1,8 +1,7 @@
 //! Board support for the Seeed XIAO ESP32-S3 Sense: pin map, start-up, PSRAM,
-//! the user LED, the BOOT button, the touch and temperature sensors, and (in
-//! later releases)
-//! the PDM microphone, the OV3660 camera and the microSD slot of the Sense
-//! expansion board.
+//! the user LED, the BOOT button, the touch and temperature sensors, the PDM
+//! microphone and the microSD slot of the Sense expansion board, and (in a
+//! later release) the OV3660 camera.
 //!
 //! Pin assignment follows the Seeed wiki and schematic:
 //! <https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/>
@@ -23,6 +22,10 @@ pub mod board;
 pub mod button;
 #[cfg(target_arch = "xtensa")]
 pub mod led;
+#[cfg(target_arch = "xtensa")]
+pub mod microphone;
+#[cfg(target_arch = "xtensa")]
+pub mod sdcard;
 #[cfg(target_arch = "xtensa")]
 pub mod temperature;
 #[cfg(target_arch = "xtensa")]

@@ -49,7 +49,10 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/touch.rs` | Register-level touch sensor driver for the header pins (esp-hal has none for the S3) |
 | `xiao-esp32s3-sense/src/touch_filter.rs` | Touch detection: baseline tracking with hysteresis (host-tested) |
 | `xiao-esp32s3-sense/src/temperature.rs` | On-chip temperature sensor: register-level port of ESP-IDF's S3 driver, measuring ranges, eFuse calibration |
+| `xiao-esp32s3-sense/src/microphone.rs` | PDM microphone: I2S0 PDM-to-PCM, 16-bit mono DMA ring buffer that restarts itself after an overflow |
+| `xiao-esp32s3-sense/src/sdcard.rs` | microSD in SPI mode: `embedded-sdmmc` card driver behind a `BlockDevice` wrapper that tolerates cards without a CSD checksum |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
+| `examples/src/level.rs` | Sound levels: DC blocker, RMS/peak in dBFS, text bar (host-tested) |
 | `examples/src/stats.rs` | Randomness statistics: bit count, byte chi-square, unbiased dice (host-tested) |
 | `examples/src/net.rs` | Wi-Fi station with reconnect and signal strength, embassy-net stack with DHCP, DNS check, NTP clock (`sntpc`) |
 | `examples/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers (host-tested) |
@@ -215,6 +218,44 @@ resets.
 
 The BLE host is [trouBLE](https://github.com/embassy-rs/trouble) 0.7, on top of
 esp-radio's controller.
+
+### 08 — PDM microphone level meter
+
+```bash
+cargo run --release --bin 08_microphone
+```
+
+Records the Sense board's PDM microphone (clock GPIO42, data GPIO41) at 16 kHz with I2S0's
+hardware PDM-to-PCM filter and prints a level meter four times per second: RMS and peak
+in dBFS (0 dBFS is the loudest a 16-bit sample can be) with a bar. A clap, a short peak
+far above the background, is marked `CLAP!` and flashes the user LED. Every 5 s the demo
+prints the measured sample rate.
+
+The ESP32-S3's PDM receiver has no high-pass filter, so the samples carry a DC offset,
+which the demo removes in software. Measured on the board: 15 999 Hz against 16 000
+configured, a quiet room at about -68 dBFS RMS.
+
+### 09 — microSD card
+
+```bash
+cargo run --release --bin 09_sd_card
+```
+
+Insert a FAT16/FAT32 microSD card first. The demo initialises the card over SPI (SCK D8,
+MISO D9, MOSI D10, CS GPIO21) and prints its type and capacity, raises the SPI clock from
+400 kHz to 25 MHz, lists the root directory, appends a line to `XIAOBOOT.TXT` (the count
+goes up with every run) and measures write and read speed with a 1 MiB file, `BENCH.BIN`,
+which it checks and deletes again.
+
+The card's chip select is the user LED's pin, so the LED flickers during card access. A
+firmware uses either the LED or the card.
+
+Measured with a 16 GB Intenso card: write about 510 KiB/s, read about 945 KiB/s.
+
+That card leaves the CRC7 field of its CSD register (which holds the capacity) at 0.
+`embedded-sdmmc` rejects such cards with `RegisterReadError`, although every other access
+works. The board crate's `SdCard` therefore reads the CSD itself and skips the checksum
+test; the demo reports it as `(its CSD register has no valid CRC7)`.
 
 ## Tests
 

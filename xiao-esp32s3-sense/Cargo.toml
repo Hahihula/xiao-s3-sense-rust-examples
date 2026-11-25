@@ -30,3 +30,6 @@ esp-hal     = { workspace = true }
 esp-alloc   = { workspace = true }
 esp-println = { workspace = true, optional = true }
 static_cell = { workspace = true }
+embedded-sdmmc = { workspace = true }
+embedded-hal-bus = { workspace = true }
+embedded-hal = { workspace = true }
