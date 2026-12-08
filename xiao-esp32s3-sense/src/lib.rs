@@ -7,7 +7,7 @@
 //! <https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/>
 //!
 //! The drivers build only for the ESP32-S3. The hardware-independent modules
-//! ([`jpeg`], [`touch_filter`]) also build for a PC, where they are unit-tested:
+//! ([`jpeg`], [`jpeg_dc`], [`motion`], [`touch_filter`]) also build for a PC, where they are unit-tested:
 //! `cargo +stable test -p xiao-esp32s3-sense --target <host triple>`.
 
 #![no_std]
@@ -17,6 +17,8 @@ extern crate std;
 
 // Hardware-independent, tested on the host.
 pub mod jpeg;
+pub mod jpeg_dc;
+pub mod motion;
 pub mod touch_filter;
 
 // Drivers.

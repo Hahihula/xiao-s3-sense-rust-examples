@@ -418,8 +418,23 @@ pub struct Camera<'d> {
     state: State<'d>,
     frame: &'static mut [u8],
     assembler: FrameAssembler,
+    /// Stream bytes after the end of the last frame, taken out of the ring
+    /// with it: `carry[carry_start..carry_end]` comes before the ring's data.
+    carry: &'static mut [u8],
+    carry_start: usize,
+    carry_end: usize,
     /// Times the stream stopped because the ring overflowed.
     restarts: u32,
+}
+
+/// A frame from [`Camera::capture_frame`].
+#[derive(Debug, Clone, Copy)]
+pub struct Frame<'a> {
+    /// The JPEG image.
+    pub jpeg: &'a [u8],
+    /// The stream was (re)started while waiting for this frame, after an
+    /// overflow of the ring buffer (or on the first capture).
+    pub after_restart: bool,
 }
 
 impl<'d> Camera<'d> {
@@ -474,8 +489,11 @@ impl<'d> Camera<'d> {
         Ok(Self {
             sensor,
             state: State::Idle(dvp, ring_buffer()?),
-            frame: frame_buffer()?,
+            frame: psram_buffer(MAX_FRAME_BYTES)?,
             assembler: FrameAssembler::new(),
+            carry: psram_buffer(RING_BYTES)?,
+            carry_start: 0,
+            carry_end: 0,
             restarts: 0,
         })
     }
@@ -525,12 +543,34 @@ impl<'d> Camera<'d> {
     /// [`Error::Timeout`] if no complete frame arrives within 3 s, DMA
     /// errors, or [`Error::Broken`] after an unrecoverable error.
     pub async fn capture(&mut self) -> Result<&[u8], Error> {
+        Ok(self.capture_frame().await?.jpeg)
+    }
+
+    /// Like [`Camera::capture`], and also tells whether the stream was
+    /// restarted for this frame.
+    ///
+    /// # Errors
+    ///
+    /// See [`Camera::capture`].
+    pub async fn capture_frame(&mut self) -> Result<Frame<'_>, Error> {
         let started = Instant::now();
+        let mut after_restart = false;
         let len = loop {
             if started.elapsed() > CAPTURE_TIMEOUT {
                 return Err(Error::Timeout);
             }
-            self.ensure_running()?;
+            after_restart |= self.ensure_running()?;
+            // Bytes left over from the last read come first.
+            if self.carry_start < self.carry_end {
+                let (used, frame) = self
+                    .assembler
+                    .push(self.frame, &self.carry[self.carry_start..self.carry_end]);
+                self.carry_start += used;
+                if let Some(len) = frame {
+                    break len;
+                }
+                continue;
+            }
             let State::Running(transfer) = &mut self.state else {
                 return Err(Error::Broken);
             };
@@ -540,18 +580,31 @@ impl<'d> Camera<'d> {
                 continue;
             }
             let (used, frame) = self.assembler.push(self.frame, data);
-            transfer.consume(used);
+            // Always take everything that was peeked: esp-hal 1.2.2's
+            // `DmaRxStreamBufView::peek` returns the wrong bytes after a
+            // partial `consume` in the ring's last descriptor (it ignores
+            // the offset there). The rest waits in `carry`.
+            let rest = &data[used..];
+            self.carry[..rest.len()].copy_from_slice(rest);
+            self.carry_start = 0;
+            self.carry_end = rest.len();
+            let taken = data.len();
+            transfer.consume(taken);
             if let Some(len) = frame {
                 break len;
             }
         };
-        Ok(&self.frame[..len])
+        Ok(Frame {
+            jpeg: &self.frame[..len],
+            after_restart,
+        })
     }
 
     /// Starts the stream if it isn't running, or restarts it if it stopped.
-    fn ensure_running(&mut self) -> Result<(), Error> {
+    /// Returns whether it (re)started.
+    fn ensure_running(&mut self) -> Result<bool, Error> {
         match &self.state {
-            State::Running(transfer) if !transfer.is_done() => return Ok(()),
+            State::Running(transfer) if !transfer.is_done() => return Ok(false),
             State::Broken => return Err(Error::Broken),
             _ => {}
         }
@@ -565,10 +618,12 @@ impl<'d> Camera<'d> {
         };
         // The data after the gap doesn't continue the partial frame.
         self.assembler.reset();
+        self.carry_start = 0;
+        self.carry_end = 0;
         match dvp.receive(buf) {
             Ok(transfer) => {
                 self.state = State::Running(transfer);
-                Ok(())
+                Ok(true)
             }
             Err((e, dvp, buf)) => {
                 self.state = State::Idle(dvp, buf);
@@ -594,19 +649,19 @@ fn ring_buffer() -> Result<DmaRxStreamBuf, Error> {
     .map_err(Error::DmaBuf)
 }
 
-/// Allocates the frame buffer in PSRAM.
-fn frame_buffer() -> Result<&'static mut [u8], Error> {
-    let layout = Layout::from_size_align(MAX_FRAME_BYTES, 4).map_err(|_| Error::NoMemory)?;
+/// Allocates a buffer of `len` bytes in PSRAM.
+fn psram_buffer(len: usize) -> Result<&'static mut [u8], Error> {
+    let layout = Layout::from_size_align(len, 4).map_err(|_| Error::NoMemory)?;
     // SAFETY: the layout has a non-zero size.
     let ptr = unsafe { esp_alloc::HEAP.alloc_caps(MemoryCapability::External.into(), layout) };
     if ptr.is_null() {
         return Err(Error::NoMemory);
     }
-    // SAFETY: a fresh allocation of MAX_FRAME_BYTES, zeroed before use and
+    // SAFETY: a fresh allocation of `len` bytes, zeroed before use and
     // never freed, so it can be borrowed for 'static.
     unsafe {
-        ptr.write_bytes(0, MAX_FRAME_BYTES);
-        Ok(core::slice::from_raw_parts_mut(ptr, MAX_FRAME_BYTES))
+        ptr.write_bytes(0, len);
+        Ok(core::slice::from_raw_parts_mut(ptr, len))
     }
 }
 

@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XIAO camera: time-lapse and motion</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #111; color: #eee; }
+  header { padding: .6rem 1rem; background: #222; display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+  h1 { font-size: 1.1rem; margin: 0; }
+  h2 { font-size: 1rem; margin: 1rem 0 .5rem; }
+  #status { font-family: ui-monospace, monospace; font-size: .85rem; color: #9c9; }
+  main { display: grid; grid-template-columns: minmax(280px, 400px) 1fr; gap: 1rem; padding: 1rem; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+  section { background: #1b1b1b; border-radius: .4rem; padding: .8rem; }
+  #live { width: 100%; background: #000; aspect-ratio: 4 / 3; }
+  label { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin: .4rem 0; }
+  input[type=number] { width: 5rem; }
+  input, button, select { font: inherit; }
+  button { padding: .3rem .8rem; border-radius: .3rem; border: 0; background: #2a7; color: #fff; cursor: pointer; }
+  button.danger { background: #a33; }
+  .tabs button { background: #444; }
+  .tabs button.on { background: #2a7; }
+  #meter { height: .6rem; background: #333; border-radius: .3rem; overflow: hidden; }
+  #meter div { height: 100%; width: 0; background: #e94; transition: width .3s; }
+  #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: .5rem; }
+  figure { margin: 0; background: #000; border-radius: .3rem; overflow: hidden; position: relative; }
+  figure img { width: 100%; display: block; aspect-ratio: 4 / 3; object-fit: cover; }
+  figcaption { font-size: .75rem; padding: .2rem .4rem; display: flex; justify-content: space-between; }
+  figcaption a { color: #f88; text-decoration: none; cursor: pointer; }
+  .M { border-left: 3px solid #e94; } .T { border-left: 3px solid #49e; } .P { border-left: 3px solid #2a7; }
+</style>
+</head>
+<body>
+<header>
+  <h1>XIAO ESP32-S3 Sense: time-lapse and motion</h1>
+  <span id="status">...</span>
+</header>
+<main>
+  <div>
+    <section>
+      <img id="live" alt="live view">
+      <div style="display:flex; gap:.5rem; align-items:center; margin-top:.5rem">
+        <button id="shoot">Take photo</button>
+        <span style="flex:1">motion <span id="mnow">0</span> &permil;</span>
+      </div>
+      <div id="meter"><div></div></div>
+    </section>
+    <section>
+      <h2>Settings</h2>
+      <label>Time-lapse every (s, 0 = off) <input id="timelapse" type="number" min="0" max="86400"></label>
+      <label>Motion detection <input id="motion" type="checkbox"></label>
+      <label>Sensitivity: changed area (&permil;) <input id="permille" type="number" min="1" max="1000"></label>
+      <label>Brightness threshold (1-255) <input id="threshold" type="number" min="1" max="255"></label>
+      <label>Min. time between motion photos (s) <input id="gap" type="number" min="0" max="3600"></label>
+      <button id="save">Apply</button>
+    </section>
+  </div>
+  <section>
+    <div class="tabs" style="display:flex; gap:.4rem; align-items:center">
+      <button data-kind="" class="on">All</button>
+      <button data-kind="motion">Motion</button>
+      <button data-kind="timelapse">Time-lapse</button>
+      <button data-kind="photo">Photos</button>
+      <span id="count" style="margin-left:auto; font-size:.85rem"></span>
+    </div>
+    <h2 id="none" hidden>No photos yet.</h2>
+    <div id="grid"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let kind = "", lastName = "";
+
+async function json(url) {
+  const r = await fetch(url);
+  return r.json();
+}
+
+async function status() {
+  try {
+    const s = await json("/api/status");
+    $("status").textContent =
+      `${s.time || "no clock"} | ${s.fps.toFixed(1)} frames/s | ` +
+      `saved T${s.saved[0]} M${s.saved[1]} P${s.saved[2]} | ${s.photos} on card` +
+      (s.card ? "" : " (no card!)") + ` | RSSI ${s.rssi} dBm | heap ${(s.heap / 1024).toFixed(0)} KiB`;
+    $("mnow").textContent = s.motion_now;
+    $("meter").firstElementChild.style.width = Math.min(100, s.motion_now / 2) + "%";
+    if (s.last !== lastName) { lastName = s.last; gallery(); }
+    return s;
+  } catch (e) {
+    $("status").textContent = "no connection";
+  }
+}
+
+function settings(s) {
+  $("timelapse").value = s.timelapse;
+  $("motion").checked = s.motion;
+  $("permille").value = s.permille;
+  $("threshold").value = s.threshold;
+  $("gap").value = s.gap;
+}
+
+$("save").onclick = async () => {
+  const q = new URLSearchParams({
+    timelapse: $("timelapse").value, motion: $("motion").checked ? 1 : 0,
+    permille: $("permille").value, threshold: $("threshold").value, gap: $("gap").value,
+  });
+  settings(await json("/api/config?" + q));
+};
+
+$("shoot").onclick = async () => { await fetch("/api/shoot"); setTimeout(status, 800); };
+
+async function gallery() {
+  const list = await json(`/api/photos?limit=60${kind ? "&kind=" + kind : ""}`);
+  $("count").textContent = `${list.total} photo(s)` + (list.total > list.photos.length ? `, newest ${list.photos.length} shown` : "");
+  $("none").hidden = list.photos.length > 0;
+  $("grid").innerHTML = list.photos.map((p) =>
+    `<figure class="${p.name[0]}"><a href="/photo/${p.name}" target="_blank">` +
+    `<img loading="lazy" src="/photo/${p.name}"></a>` +
+    `<figcaption><span>${p.name} ${(p.size / 1024).toFixed(0)} KiB</span>` +
+    `<a title="delete" onclick="del('${p.name}')">&#x2715;</a></figcaption></figure>`).join("");
+}
+
+async function del(name) {
+  if (!confirm(`Delete ${name} from the SD card?`)) return;
+  await fetch(`/api/delete?name=${name}`);
+  gallery();
+}
+
+document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach((x) => x.classList.remove("on"));
+  b.classList.add("on");
+  kind = b.dataset.kind;
+  gallery();
+});
+
+// The live view: one fresh frame at a time.
+function live() {
+  const img = new Image();
+  img.onload = () => { img.id = "live"; $("live").replaceWith(img); setTimeout(live, 300); };
+  img.onerror = () => setTimeout(live, 2000);
+  img.src = "/latest.jpg?t=" + Date.now();
+}
+
+json("/api/config").then(settings);
+status();
+gallery();
+live();
+setInterval(status, 2000);
+</script>
+</body>
+</html>

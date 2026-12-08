@@ -50,8 +50,10 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/touch_filter.rs` | Touch detection: baseline tracking with hysteresis (host-tested) |
 | `xiao-esp32s3-sense/src/temperature.rs` | On-chip temperature sensor: register-level port of ESP-IDF's S3 driver, measuring ranges, eFuse calibration |
 | `xiao-esp32s3-sense/src/microphone.rs` | PDM microphone: I2S0 PDM-to-PCM, 16-bit mono DMA ring buffer that restarts itself after an overflow |
-| `xiao-esp32s3-sense/src/camera.rs` | OV3660 camera: SCCB register access, init tables and JPEG frame sizes ported from esp32-camera, LCD_CAM capture with DMA into PSRAM |
-| `xiao-esp32s3-sense/src/jpeg.rs` | Finding complete JPEG frames in a capture, image size from the JPEG header (host-tested) |
+| `xiao-esp32s3-sense/src/camera.rs` | OV3660 camera: SCCB register access, init tables and JPEG frame sizes ported from esp32-camera, LCD_CAM streaming DMA into a ring in internal RAM, frames cut out into PSRAM |
+| `xiao-esp32s3-sense/src/jpeg.rs` | Cutting complete JPEG frames out of the camera stream, image size from the JPEG header (host-tested) |
+| `xiao-esp32s3-sense/src/jpeg_dc.rs` | Brightness map of a JPEG from the luma DC coefficients only, rejects damaged frames (host-tested against libjpeg) |
+| `xiao-esp32s3-sense/src/motion.rs` | Motion detection on brightness maps: adaptive background, exposure compensation, consecutive-frame check (host-tested) |
 | `xiao-esp32s3-sense/src/sdcard.rs` | microSD in SPI mode: `embedded-sdmmc` card driver behind a `BlockDevice` wrapper that tolerates cards without a CSD checksum |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
 | `examples/src/level.rs` | Sound levels: DC blocker, RMS/peak in dBFS, text bar (host-tested) |
@@ -59,7 +61,9 @@ The repository is a Cargo workspace with two crates:
 | `examples/src/net.rs` | Wi-Fi station with reconnect and signal strength, embassy-net stack with DHCP, DNS check, NTP clock (`sntpc`) |
 | `examples/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers (host-tested) |
 | `examples/src/time.rs` | UTC dates from Unix time (host-tested) |
-| `examples/assets/wifi_led.html` | The page of demo 06 (embedded with `include_str!`) |
+| `examples/src/photos.rs` | Photo file names (`M0000042.JPG`) and numbering (host-tested) |
+| `examples/src/photo_store.rs` | Photos in `CAM/` on the SD card: save, list, read, delete |
+| `examples/assets/*.html` | The web pages of demos 06, 12 and 13 (embedded with `include_str!`) |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
 
@@ -356,6 +360,57 @@ How it works:
   (`Camera::configure`).
 - Every 10 s the console logs viewers, frame rate, frame size and stream restarts. Restarts
   count while nobody watches; they should not grow during a stream.
+
+### 13 — Time-lapse and motion camera with web gallery
+
+```bash
+WIFI_SSID='my network' WIFI_PASSWORD='secret' cargo run --release --bin 13_timelapse_motion
+```
+
+Watches the scene at 640 x 480 and saves frames to `CAM/` on the microSD card:
+
+| File | When |
+|---|---|
+| `T0000001.JPG`, ... | time-lapse, every 30 s (adjustable, 0 = off) |
+| `M0000001.JPG`, ... | motion detected, at most one every 2 s |
+| `P0000001.JPG`, ... | BOOT pressed, or "Take photo" on the page |
+
+Numbering continues after a restart, so nothing is overwritten. With Wi-Fi, the page at the
+address from the console shows a live view, the current motion level, the settings and a
+gallery of the photos on the card (open full size, delete), and the files get the real
+date from NTP. Without Wi-Fi or without a card the rest still works. Every 5 s the console
+logs the frame rate, the brightness-map time, the motion level, bad frames and saved photos.
+
+Measured on the board: 27.7 frames/s with motion detection running on every frame; the
+brightness map takes 13 ms per VGA frame, saving a 10 KiB photo about 30 ms.
+
+HTTP API:
+
+| Request | Answer |
+|---|---|
+| `GET /` | the page |
+| `GET /latest.jpg` | a fresh frame |
+| `GET /photo/M0000001.JPG` | a photo from the card |
+| `GET /api/photos?kind=motion&limit=60` | newest photos first, as JSON (`kind`: `motion`, `timelapse`, `photo`) |
+| `GET /api/shoot` | take a photo |
+| `GET /api/delete?name=M0000001.JPG` | delete a photo |
+| `GET /api/config?timelapse=30&motion=1&permille=15&threshold=14&gap=2` | change settings; returns them as JSON |
+| `GET /api/status` | time, frame rate, motion level, counts, signal, heap |
+
+How motion detection works:
+
+- Decoding whole JPEGs would be too slow, so `jpeg_dc::LumaMapper` decodes only the DC
+  coefficient of each 8 x 8 luma block, which is the block's average brightness: an 80 x 60
+  brightness map per frame. The AC coefficients are still Huffman-decoded (with a 9-bit lookup
+  table) and skipped, but there is no inverse DCT or colour conversion.
+- The decoder checks that the coded data ends exactly at the end marker. A frame that lost
+  data in the camera stream is rejected instead of looking like a big change.
+- `motion::MotionDetector` averages the map down to 32 x 24 cells and compares them with a
+  background that adapts quickly where nothing changed and slowly where something did, so a
+  parked object fades into it. A brightness change of the whole picture (auto exposure, a
+  light) is subtracted first.
+- Motion means more than 15 per mille of the cells differ by more than 14 brightness steps in
+  3 frames in a row, after a 5 s warm-up for auto exposure. All four are settings.
 
 ## Tests
 

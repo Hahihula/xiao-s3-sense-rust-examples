@@ -13,10 +13,13 @@
 // Hardware-independent, tested on the host.
 pub mod http;
 pub mod level;
+pub mod photos;
 pub mod stats;
 pub mod time;
 
 // Board code.
+#[cfg(target_arch = "xtensa")]
+pub mod photo_store;
 #[cfg(target_arch = "xtensa")]
 pub mod demo;
 #[cfg(target_arch = "xtensa")]
