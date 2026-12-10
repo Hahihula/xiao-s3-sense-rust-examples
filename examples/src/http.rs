@@ -96,6 +96,78 @@ pub fn response_header<'a>(
     )
 }
 
+/// The head of an HTTP response (client side).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResponseHead {
+    /// Status code, e.g. 200.
+    pub status: u16,
+    /// Bytes of the status line and headers, including the blank line.
+    pub head_len: usize,
+    /// `Content-Length`, if given.
+    pub content_length: Option<usize>,
+    /// `Transfer-Encoding: chunked`.
+    pub chunked: bool,
+}
+
+/// Parses the status line and headers at the start of `data` (the bytes
+/// received so far). `None` until the blank line after the headers has
+/// arrived, or if the status line is malformed.
+#[must_use]
+pub fn parse_response_head(data: &[u8]) -> Option<ResponseHead> {
+    let head_len = data.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let head = core::str::from_utf8(&data[..head_len]).ok()?;
+    let mut lines = head.split("\r\n");
+    let mut status_line = lines.next()?.split(' ');
+    if !status_line.next()?.starts_with("HTTP/1.") {
+        return None;
+    }
+    let status = status_line.next()?.parse().ok()?;
+    let mut content_length = None;
+    let mut chunked = false;
+    for line in lines {
+        let Some((name, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = value.parse().ok();
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            chunked = value.eq_ignore_ascii_case("chunked");
+        }
+    }
+    Some(ResponseHead {
+        status,
+        head_len,
+        content_length,
+        chunked,
+    })
+}
+
+/// Decodes a complete chunked body in place and returns its length, or
+/// `None` if it is malformed or incomplete.
+pub fn dechunk(body: &mut [u8]) -> Option<usize> {
+    let mut read = 0;
+    let mut write = 0;
+    loop {
+        let line_end = body[read..].windows(2).position(|w| w == b"\r\n")? + read;
+        let size_text = core::str::from_utf8(&body[read..line_end]).ok()?;
+        // Chunk extensions (";name=value") are allowed and ignored.
+        let size_text = size_text.split(';').next()?.trim();
+        let size = usize::from_str_radix(size_text, 16).ok()?;
+        read = line_end + 2;
+        if size == 0 {
+            return Some(write);
+        }
+        let chunk_end = read.checked_add(size)?;
+        if chunk_end + 2 > body.len() || &body[chunk_end..chunk_end + 2] != b"\r\n" {
+            return None;
+        }
+        body.copy_within(read..chunk_end, write);
+        write += size;
+        read = chunk_end + 2;
+    }
+}
+
 /// Separates the parts of an MJPEG stream.
 pub const MJPEG_BOUNDARY: &str = "frame";
 
@@ -128,6 +200,35 @@ pub fn mjpeg_part_header(buf: &mut [u8], jpeg_len: usize) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn response_heads() {
+        let r = b"HTTP/1.1 200 OK\r\nServer: nginx\r\ncontent-length: 42\r\n\r\n{\"ok\":true}";
+        let head = parse_response_head(r).unwrap();
+        assert_eq!(head.status, 200);
+        assert_eq!(head.content_length, Some(42));
+        assert!(!head.chunked);
+        assert_eq!(&r[head.head_len..], b"{\"ok\":true}");
+
+        let r = b"HTTP/1.1 302 Found\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let head = parse_response_head(r).unwrap();
+        assert_eq!((head.status, head.content_length, head.chunked), (302, None, true));
+
+        assert_eq!(parse_response_head(b"HTTP/1.1 200 OK\r\nX: y\r\n"), None);
+        assert_eq!(parse_response_head(b"SPDY 200 OK\r\n\r\n"), None);
+    }
+
+    #[test]
+    fn chunked_bodies() {
+        let mut body = *b"4\r\nWiki\r\n6;x=1\r\npedia \r\nE\r\nin \r\n\r\nchunks.\r\n0\r\n\r\n";
+        let len = dechunk(&mut body).unwrap();
+        assert_eq!(&body[..len], b"Wikipedia in \r\n\r\nchunks.");
+
+        let mut incomplete = *b"4\r\nWi";
+        assert_eq!(dechunk(&mut incomplete), None);
+        let mut bad = *b"zz\r\n";
+        assert_eq!(dechunk(&mut bad), None);
+    }
 
     #[test]
     fn mjpeg() {

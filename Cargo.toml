@@ -47,6 +47,22 @@ embedded-sdmmc = { version = "0.10", default-features = false }
 embedded-hal-bus = "0.3.0"
 embedded-hal = "1.0"
 critical-section = "1.2.0"
+# TLS for the Telegram bot: Mbed TLS with the chip's SHA, RSA and AES
+# accelerators. Pinned to an upstream commit (as in the AtomS3R examples):
+# `ClientSessionConfig::verify_callback`, which the flash-resident CA bundle
+# needs, landed after the 0.3.0 release (esp-rs/mbedtls-rs#188).
+mbedtls-rs = { git = "https://github.com/esp-rs/mbedtls-rs", rev = "07aeabb493ac5c71b06199414807cf49d899dec6", package = "mbedtls-rs", default-features = false, features = [
+  "tls",
+  "esp32s3",
+  "log",
+  # Certificate dates are checked against a clock we supply (`https.rs`).
+  # These change Mbed TLS's config, so it is compiled from source (CMake)
+  # instead of using the prebuilt library: with the Xtensa GCC from
+  # `export-esp.sh` (the esp toolchain has no clang compiler, only libclang).
+  "hook-timer",
+  "hook-wall-clock",
+  "use-gcc",
+] }
 static_cell = "2.1.1"
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

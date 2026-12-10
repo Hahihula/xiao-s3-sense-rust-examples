@@ -15,6 +15,9 @@ Sister repositories:
   with `~/export-esp.sh` sourced in the shell. `rust-toolchain.toml` pins `esp-1.98.1`
   (`espup install --toolchain-version 1.98.1`); the 1.99 nightly fails to link.
 - [`espflash`](https://github.com/esp-rs/espflash) 4.x.
+- [CMake](https://cmake.org) (`brew install cmake`). Mbed TLS (the TLS library of demo 14)
+  is compiled from C source with the Xtensa GCC that `export-esp.sh` puts on the `PATH`.
+  The first build takes a minute longer.
 - A USB-C data cable. The USB-C port is the ESP32-S3 native USB (USB-Serial-JTAG), used
   for flashing and for the console.
 
@@ -59,10 +62,13 @@ The repository is a Cargo workspace with two crates:
 | `examples/src/level.rs` | Sound levels: DC blocker, RMS/peak in dBFS, text bar (host-tested) |
 | `examples/src/stats.rs` | Randomness statistics: bit count, byte chi-square, unbiased dice (host-tested) |
 | `examples/src/net.rs` | Wi-Fi station with reconnect and signal strength, embassy-net stack with DHCP, DNS check, NTP clock (`sntpc`) |
-| `examples/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers (host-tested) |
+| `examples/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers, response parsing, chunked bodies (host-tested) |
 | `examples/src/time.rs` | UTC dates from Unix time (host-tested) |
 | `examples/src/photos.rs` | Photo file names (`M0000042.JPG`) and numbering (host-tested) |
 | `examples/src/photo_store.rs` | Photos in `CAM/` on the SD card: save, list, read, delete |
+| `examples/src/https.rs` | HTTPS client: Mbed TLS with the SHA/RSA/AES accelerators and the TRNG, certificate check |
+| `examples/src/ca_bundle.rs`, `certs/ca-bundle.bin` | Mozilla root certificates in esp-idf's bundle format, looked up in flash |
+| `examples/src/telegram.rs` | Telegram Bot API: minimal JSON reader, updates, commands, request bodies (host-tested) |
 | `examples/assets/*.html` | The web pages of demos 06, 12 and 13 (embedded with `include_str!`) |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
@@ -411,6 +417,71 @@ How motion detection works:
   light) is subtracted first.
 - Motion means more than 15 per mille of the cells differ by more than 14 brightness steps in
   3 frames in a row, after a 5 s warm-up for auto exposure. All four are settings.
+
+### 14 — Telegram camera bot
+
+```bash
+WIFI_SSID='my network' WIFI_PASSWORD='secret' TELEGRAM_TOKEN='123456789:AAH...' \
+    TELEGRAM_CHAT_ID=12345678 cargo run --release --bin 14_telegram_bot
+```
+
+Demo 13's camera and motion detector, controlled from a Telegram chat. The pictures go to
+the chat instead of the SD card.
+
+Setup:
+
+1. Create a bot with [@BotFather](https://t.me/BotFather) (`/newbot`) and copy its token.
+2. Build without `TELEGRAM_CHAT_ID` and send the bot any message. It answers with your chat
+   id (and controls nothing yet).
+3. Rebuild with `TELEGRAM_CHAT_ID`. The bot says "Camera online" and sets its command menu.
+
+| Command | What happens |
+|---|---|
+| `/photo` (or BOOT) | a picture now |
+| `/timelapse 60` | a picture every 60 s, the first one right away (10 to 86400 s, `0` = off) |
+| `/motion`, `/motion 30` | a picture when something moves, at most one every 10 s; the number is the changed area in per mille (default 15) |
+| `/stop` | time-lapse and motion off |
+| `/status` | modes, frame rate, pictures sent, Wi-Fi signal, free heap, uptime |
+| `/help`, `/start` | the command list |
+
+Only the chat in `TELEGRAM_CHAT_ID` controls the camera and gets the pictures. Messages from
+other chats are logged and ignored, and messages sent more than 2 minutes before the camera
+started are skipped, so an old `/photo` doesn't fire after a reboot. The token is part of
+every request path and is never logged. A badly formed token (a missing `:`, a `bot`
+prefix) gets a warning at start-up that describes its shape without printing it.
+
+How it works:
+
+- The bot long-polls `getUpdates` (25 s). When the camera has a picture, the poll is cut
+  short and the picture is uploaded right away (`sendPhoto`, a multipart POST with the JPEG
+  sent straight from its PSRAM buffer). The updates of a cut-short poll aren't confirmed yet,
+  so Telegram sends them again.
+- One HTTPS connection at a time, with Mbed TLS (`mbedtls-rs`). SHA, RSA and AES run on the
+  accelerators, and the TRNG supplies the randomness. The server's chain is checked against
+  the Mozilla root certificates in flash, and its name against the certificate.
+- Certificate validity dates are checked too. Mbed TLS gets the time from NTP (plus the
+  uptime since) through the `hook-wall-clock` feature, so the bot waits for NTP before its
+  first request. Without a time, every certificate counts as expired, never as valid. At
+  start-up a self-test repeats one request with the clock 30 years ahead, which must fail
+  (`TLS self-test: an expired certificate is rejected` in the log).
+- The camera never waits for the network. A motion or time-lapse picture taken while the
+  previous one is still uploading is skipped and counted in `/status`.
+
+The root certificates (`examples/src/certs/ca-bundle.bin`) are Mozilla's list in esp-idf's
+bundle format: each root's name and public key, about 54 KiB of flash and no RAM. Mbed TLS
+brings no trust store of its own. Servers renew their certificates every year or so without
+any change here, because the bundle holds the roots, and the roots carry no dates in this
+format. When Mozilla adds or removes roots, regenerate the file from curl's `cacert.pem`
+with esp-idf's `gen_crt_bundle.py` and reflash.
+
+Measured on the board: a 10 KiB VGA photo arrives in about 1.2 s, including the TLS
+handshake. The camera runs at 27.7 frames/s and drops to about 22 during handshakes. Each
+handshake also costs a few harmless stream restarts.
+
+Memory: the extra internal heap is a static array, so it comes out of the main stack. With
+the camera's DMA ring, 160 KiB of extra heap left a 13 KiB stack and the demo overflowed it at
+start-up. 112 KiB leaves a 125 KiB stack and enough heap for TLS (about 40 KiB per
+connection).
 
 ## Tests
 

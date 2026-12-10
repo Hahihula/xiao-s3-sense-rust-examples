@@ -10,11 +10,15 @@
 
 #![no_std]
 
+extern crate alloc;
+
 // Hardware-independent, tested on the host.
+pub mod ca_bundle;
 pub mod http;
 pub mod level;
 pub mod photos;
 pub mod stats;
+pub mod telegram;
 pub mod time;
 
 // Board code.
@@ -22,5 +26,7 @@ pub mod time;
 pub mod photo_store;
 #[cfg(target_arch = "xtensa")]
 pub mod demo;
+#[cfg(target_arch = "xtensa")]
+pub mod https;
 #[cfg(target_arch = "xtensa")]
 pub mod net;

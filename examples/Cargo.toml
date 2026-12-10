@@ -37,3 +37,4 @@ embassy-futures        = { workspace = true }
 embassy-sync           = { workspace = true }
 critical-section       = { workspace = true }
 static_cell            = { workspace = true }
+mbedtls-rs             = { workspace = true }

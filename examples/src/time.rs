@@ -44,6 +44,22 @@ impl DateTime {
             second: (secs % 60) as u8,
         }
     }
+
+    /// Day of the year, 0-based (January 1 = 0), as in C's `tm_yday`.
+    #[must_use]
+    pub fn day_of_year(&self) -> u16 {
+        const BEFORE_MONTH: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        let leap = (self.year % 4 == 0 && self.year % 100 != 0) || self.year % 400 == 0;
+        let after_february = leap && self.month > 2;
+        BEFORE_MONTH[usize::from(self.month - 1)] + u16::from(self.day) - 1 + u16::from(after_february)
+    }
+}
+
+/// Day of the week of Unix time `unix`, 0 = Sunday, as in C's `tm_wday`.
+#[must_use]
+pub fn weekday(unix: u64) -> u8 {
+    // 1970-01-01 was a Thursday.
+    ((unix / 86_400 + 4) % 7) as u8
 }
 
 impl core::fmt::Display for DateTime {
@@ -72,6 +88,17 @@ mod tests {
         assert_eq!(ymd_hms(1_735_689_599), (2024, 12, 31, 23, 59, 59));
         assert_eq!(ymd_hms(4_102_444_800), (2100, 1, 1, 0, 0, 0));
         assert_eq!(ymd_hms(4_107_542_400), (2100, 3, 1, 0, 0, 0));
+    }
+
+    #[test]
+    fn weekday_and_day_of_year() {
+        assert_eq!(weekday(0), 4); // Thursday
+        assert_eq!(weekday(1_735_689_599), 2); // 2024-12-31, Tuesday
+        assert_eq!(weekday(1_796_688_000), 2); // 2026-12-08, Tuesday
+        assert_eq!(DateTime::from_unix(0).day_of_year(), 0);
+        assert_eq!(DateTime::from_unix(951_782_400).day_of_year(), 59); // 2000-02-29
+        assert_eq!(DateTime::from_unix(1_735_689_599).day_of_year(), 365); // leap year
+        assert_eq!(DateTime::from_unix(4_107_542_400).day_of_year(), 59); // 2100-03-01, no leap
     }
 
     #[test]
