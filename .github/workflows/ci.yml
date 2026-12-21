@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+  # Weekly, so a git dependency (mbedtls-rs) or toolchain release that
+  # disappears upstream shows up even when nothing here changes.
+  schedule:
+    - cron: "0 6 * * 1"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Unit tests of the hardware-independent modules, on the host target with
+  # stable Rust (the workspace default is the ESP32-S3 with the esp toolchain).
+  test:
+    runs-on: ubuntu-latest
+    env:
+      # Overrides `rust-toolchain.toml` (esp-1.98.1), which is not installed here.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p xiao-esp32s3-sense -p xiao-esp32s3-sense-examples --lib --target x86_64-unknown-linux-gnu
+
+  # Formatting, lints and a release build of the library and every demo for
+  # the chip, with the Xtensa toolchain pinned in `rust-toolchain.toml`.
+  esp32s3:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the Xtensa Rust fork and the Xtensa GCC (linker, and the C
+      # compiler for Mbed TLS) under the name `rust-toolchain.toml` asks for.
+      - uses: esp-rs/xtensa-toolchain@v1.7.0
+        with:
+          buildtargets: esp32s3
+          version: 1.98.1.0
+          name: esp-1.98.1
+          ldproxy: false
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --release --lib --bins -- -D warnings
+      - run: cargo clippy -p xiao-esp32s3-sense --release -- -D warnings   # without the `log` feature
+      # No WIFI_* / TELEGRAM_* variables: the demos build without them (Wi-Fi
+      # demos only scan, the bot asks for a token at start-up).
+      - run: cargo build --workspace --release --bins

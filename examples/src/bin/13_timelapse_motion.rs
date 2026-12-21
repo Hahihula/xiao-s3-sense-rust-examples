@@ -486,7 +486,15 @@ async fn handle(socket: &mut TcpSocket<'_>, buf: &mut [u8]) -> Result<(), TcpErr
     }
     let query = request.query;
     match request.path {
-        "/" => respond(socket, "200 OK", "text/html; charset=utf-8", PAGE.as_bytes()).await,
+        "/" => {
+            respond(
+                socket,
+                "200 OK",
+                "text/html; charset=utf-8",
+                PAGE.as_bytes(),
+            )
+            .await
+        }
         "/latest.jpg" => match latest_frame(buf).await {
             Some(len) => respond(socket, "200 OK", "image/jpeg", &buf[..len]).await,
             None => respond(socket, "503 Service Unavailable", "text/plain", b"no frame").await,

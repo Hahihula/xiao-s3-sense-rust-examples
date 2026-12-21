@@ -320,7 +320,10 @@ impl HttpsClient {
             }
             body_len = n;
         }
-        info!("{method} https://{host}/...: {} ({body_len} bytes)", head.status);
+        info!(
+            "{method} https://{host}/...: {} ({body_len} bytes)",
+            head.status
+        );
         Ok((head.status, body_len))
     }
 }

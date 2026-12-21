@@ -69,7 +69,8 @@ pub mod json {
             // Number, true, false, null.
             _ => {
                 let mut j = i;
-                while j < b.len() && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+                while j < b.len()
+                    && !matches!(b[j], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
                 {
                     j += 1;
                 }
@@ -432,9 +433,15 @@ mod tests {
         assert_eq!(m.text.as_deref(), Some("say \"hi\" 📷 {not json}"));
         assert_eq!(m.from, None);
 
-        assert_eq!(parse_updates(r#"{"ok":true,"result":[]}"#), Some(Vec::new()));
+        assert_eq!(
+            parse_updates(r#"{"ok":true,"result":[]}"#),
+            Some(Vec::new())
+        );
         assert_eq!(parse_updates(r#"{"ok":false,"error_code":409}"#), None);
-        assert_eq!(parse_updates(r#"{"ok":true,"result":[{"update_id":1"#), None);
+        assert_eq!(
+            parse_updates(r#"{"ok":true,"result":[{"update_id":1"#),
+            None
+        );
     }
 
     #[test]
@@ -443,7 +450,10 @@ mod tests {
         assert_eq!(json::get(obj, "a"), Some(r#"[1, {"b": "}"}]"#));
         assert_eq!(json::get(obj, "n"), Some("-12"));
         assert_eq!(json::get(obj, "t"), Some("true"));
-        assert_eq!(json::get(obj, "s").and_then(json::as_string).as_deref(), Some("x\\y/z\n"));
+        assert_eq!(
+            json::get(obj, "s").and_then(json::as_string).as_deref(),
+            Some("x\\y/z\n")
+        );
         assert_eq!(json::get(obj, "missing"), None);
         assert_eq!(json::get("[1]", "a"), None);
         let items: Vec<&str> = json::items(json::get(obj, "a").unwrap()).collect();
@@ -467,9 +477,15 @@ mod tests {
         assert_eq!(parse_command("/start"), Some(Command::Help));
         assert_eq!(parse_command(" /PHOTO "), Some(Command::Photo));
         assert_eq!(parse_command("/timelapse"), Some(Command::Timelapse(None)));
-        assert_eq!(parse_command("/timelapse 0"), Some(Command::Timelapse(Some(0))));
+        assert_eq!(
+            parse_command("/timelapse 0"),
+            Some(Command::Timelapse(Some(0)))
+        );
         assert_eq!(parse_command("/timelapse soon"), Some(Command::Unknown));
-        assert_eq!(parse_command("/motion   25"), Some(Command::Motion(Some(25))));
+        assert_eq!(
+            parse_command("/motion   25"),
+            Some(Command::Motion(Some(25)))
+        );
         assert_eq!(parse_command("/stop@SomeBot"), Some(Command::Stop));
         assert_eq!(parse_command("/status"), Some(Command::Status));
         assert_eq!(parse_command("/selfdestruct"), Some(Command::Unknown));
@@ -490,6 +506,9 @@ mod tests {
         assert_eq!(PHOTO_FORM_TAIL, "\r\n--xiao-esp32s3-sense-5f3c9a1e--\r\n");
         assert!(PHOTO_CONTENT_TYPE.ends_with("boundary=xiao-esp32s3-sense-5f3c9a1e"));
         // The command menu is valid enough for our own reader.
-        assert_eq!(json::items(json::get(COMMANDS_JSON, "commands").unwrap()).count(), 6);
+        assert_eq!(
+            json::items(json::get(COMMANDS_JSON, "commands").unwrap()).count(),
+            6
+        );
     }
 }

@@ -135,8 +135,7 @@ impl<'d, T: TimeSource> PhotoStore<'d, T> {
     pub fn list(&self, mut f: impl FnMut(PhotoName, u32)) -> Result<(), StoreError<'d>> {
         self.fs.iterate_dir(self.dir, |entry| {
             if !entry.attributes.is_directory()
-                && let Some(name) =
-                    PhotoName::parse(entry.name.base_name(), entry.name.extension())
+                && let Some(name) = PhotoName::parse(entry.name.base_name(), entry.name.extension())
             {
                 f(name, entry.size);
             }

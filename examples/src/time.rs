@@ -51,7 +51,8 @@ impl DateTime {
         const BEFORE_MONTH: [u16; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
         let leap = (self.year % 4 == 0 && self.year % 100 != 0) || self.year % 400 == 0;
         let after_february = leap && self.month > 2;
-        BEFORE_MONTH[usize::from(self.month - 1)] + u16::from(self.day) - 1 + u16::from(after_february)
+        BEFORE_MONTH[usize::from(self.month - 1)] + u16::from(self.day) - 1
+            + u16::from(after_february)
     }
 }
 

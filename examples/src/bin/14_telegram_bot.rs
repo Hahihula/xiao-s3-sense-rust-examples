@@ -70,8 +70,8 @@ use xiao_esp32s3_sense_examples::{
     net::{self, Clock, NTP_SERVER},
     photos::Kind,
     telegram::{
-        self, COMMANDS_JSON, Command, Message, PHOTO_CONTENT_TYPE, PHOTO_FORM_TAIL,
-        parse_command, parse_updates, photo_form_head, send_message_body,
+        self, COMMANDS_JSON, Command, Message, PHOTO_CONTENT_TYPE, PHOTO_FORM_TAIL, parse_command,
+        parse_updates, photo_form_head, send_message_body,
     },
 };
 
@@ -154,7 +154,11 @@ async fn main(spawner: Spawner) -> ! {
     info!("PSRAM heap: {} KiB", psram / 1024);
 
     let Some(token) = TOKEN.filter(|t| !t.is_empty()) else {
-        halt("this demo needs a bot token", "set TELEGRAM_TOKEN (from @BotFather)").await;
+        halt(
+            "this demo needs a bot token",
+            "set TELEGRAM_TOKEN (from @BotFather)",
+        )
+        .await;
     };
     check_token(token);
     let owner = match CHAT_ID.map(str::trim).filter(|s| !s.is_empty()) {
@@ -329,7 +333,10 @@ async fn camera_loop(camera: &mut Camera<'_>) -> ! {
                 PHOTO_REQUEST.store(true, Ordering::Relaxed);
             } else {
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
-                info!("{} picture skipped: the previous one is still being sent", kind.name());
+                info!(
+                    "{} picture skipped: the previous one is still being sent",
+                    kind.name()
+                );
             }
         }
 
@@ -435,7 +442,12 @@ impl Bot {
     async fn send_text(&mut self, chat_id: i64, text: &str) {
         let body = send_message_body(chat_id, text);
         if let Err(e) = self
-            .call("sendMessage", "application/json", &[body.as_bytes()], Duration::from_secs(0))
+            .call(
+                "sendMessage",
+                "application/json",
+                &[body.as_bytes()],
+                Duration::from_secs(0),
+            )
             .await
         {
             warn!("sendMessage failed: {e}");
@@ -456,7 +468,10 @@ impl Bot {
             return;
         };
         let Some(owner) = self.owner else {
-            info!("{} picture dropped: no TELEGRAM_CHAT_ID to send it to", kind.name());
+            info!(
+                "{} picture dropped: no TELEGRAM_CHAT_ID to send it to",
+                kind.name()
+            );
             outbox.kind = None;
             return;
         };
@@ -476,7 +491,12 @@ impl Bot {
         let t0 = Instant::now();
         let parts = [head.as_bytes(), jpeg, PHOTO_FORM_TAIL.as_bytes()];
         match self
-            .call("sendPhoto", PHOTO_CONTENT_TYPE, &parts, Duration::from_secs(30))
+            .call(
+                "sendPhoto",
+                PHOTO_CONTENT_TYPE,
+                &parts,
+                Duration::from_secs(30),
+            )
             .await
         {
             Ok(_) => {
@@ -644,7 +664,10 @@ async fn sync_clock(stack: Stack<'static>) -> Clock {
                 return clock;
             }
             Err(e) => {
-                warn!("NTP query to {NTP_SERVER} failed: {e}; retrying in {} s", retry.as_secs());
+                warn!(
+                    "NTP query to {NTP_SERVER} failed: {e}; retrying in {} s",
+                    retry.as_secs()
+                );
                 Timer::after(retry).await;
                 retry = (retry * 2).min(Duration::from_secs(60));
             }
@@ -736,7 +759,9 @@ async fn bot_task(stack: Stack<'static>, mut bot: Bot) {
                 continue;
             }
         };
-        let Some(updates) = core::str::from_utf8(&bot.buf[..len]).ok().and_then(parse_updates)
+        let Some(updates) = core::str::from_utf8(&bot.buf[..len])
+            .ok()
+            .and_then(parse_updates)
         else {
             warn!("getUpdates: unexpected answer");
             Timer::after(Duration::from_secs(5)).await;

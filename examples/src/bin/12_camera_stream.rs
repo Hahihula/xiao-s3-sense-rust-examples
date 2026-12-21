@@ -118,11 +118,7 @@ type FrameReceiver = Receiver<'static, CriticalSectionRawMutex, u32, SERVERS>;
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
     // The Wi-Fi driver needs about 60 KiB more internal RAM.
-    xiao_esp32s3_sense_examples::start!(
-        p,
-        "Demo 12: camera web streamer",
-        extra_heap = 96 * 1024
-    );
+    xiao_esp32s3_sense_examples::start!(p, "Demo 12: camera web streamer", extra_heap = 96 * 1024);
     let psram = board::psram_heap(p.PSRAM);
     info!("PSRAM heap: {} KiB", psram / 1024);
 
@@ -248,7 +244,10 @@ async fn camera_task(mut camera: Camera<'static>) {
             }
         };
         if jpeg.len() > MAX_FRAME {
-            warn!("camera: frame of {} KiB is too large, skipped", jpeg.len() / 1024);
+            warn!(
+                "camera: frame of {} KiB is too large, skipped",
+                jpeg.len() / 1024
+            );
             continue;
         }
         seq = seq.wrapping_add(1);
@@ -420,7 +419,10 @@ async fn stream(
     socket
         .write_all(http::mjpeg_header(&mut header).expect("fits"))
         .await?;
-    info!("web: stream started ({} viewer(s))", VIEWERS.load(Ordering::Relaxed));
+    info!(
+        "web: stream started ({} viewer(s))",
+        VIEWERS.load(Ordering::Relaxed)
+    );
     let started = Instant::now();
     let mut sent = 0u32;
     let mut seq = 0;

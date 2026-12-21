@@ -1,13 +1,16 @@
 # XIAO ESP32-S3 Sense Rust examples
 
+[![CI](https://github.com/Hahihula/xiao-s3-sense-rust-examples/actions/workflows/ci.yml/badge.svg)](https://github.com/Hahihula/xiao-s3-sense-rust-examples/actions/workflows/ci.yml)
+
 Bare-metal (`no_std`) Rust demos for the
 [Seeed XIAO ESP32-S3 Sense](https://wiki.seeedstudio.com/xiao_esp32s3_getting_started/)
 (ESP32-S3R8, 8 MB octal PSRAM, 8 MB flash, OV3660 camera, PDM microphone, microSD),
 built on [esp-hal](https://github.com/esp-rs/esp-hal) and Embassy.
 
 Sister repositories:
-[ESP-VoCat](https://github.com/Hahihula/vocat-rust-examples),
-[ESP32-S31-Function-CoreBoard-1](https://github.com/Hahihula/s31-core-board-examples).
+[ESP-VoCat](https://github.com/Hahihula/esp-vocat-rust-examples),
+[ESP32-S31-Function-CoreBoard-1](https://github.com/Hahihula/s31-coreboard-rust-examples),
+[ESP32-S31-Korvo-1](https://github.com/Hahihula/s31-korvo-1-rust-examples).
 
 ## Requirements
 
@@ -40,8 +43,8 @@ Log verbosity follows `ESP_LOG` (default `info`), for example
 
 The repository is a Cargo workspace with two crates:
 
-- **`xiao-esp32s3-sense`**: the board library. Pin map, start-up, PSRAM, user LED, and the
-  Sense board drivers as they are added.
+- **`xiao-esp32s3-sense`**: the board library. Pin map, start-up, PSRAM, user LED, BOOT button,
+  touch, temperature sensor, and the Sense board drivers (camera, microphone, microSD).
 - **`xiao-esp32s3-sense-examples`** (`examples/`): the demos, plus app-level helpers.
 
 | Path | Contents |
@@ -483,6 +486,21 @@ the camera's DMA ring, 160 KiB of extra heap left a 13 KiB stack and the demo ov
 start-up. 112 KiB leaves a 125 KiB stack and enough heap for TLS (about 40 KiB per
 connection).
 
+## Using the board crate in your own firmware
+
+`xiao-esp32s3-sense` is not on crates.io. Depend on a tagged release of this repository:
+
+```toml
+[dependencies]
+xiao-esp32s3-sense = { git = "https://github.com/Hahihula/xiao-s3-sense-rust-examples", tag = "v0.1.0", features = ["log"] }
+# Same esp-hal as the board crate; `~` keeps it on 1.2.x (its `unstable` API may change).
+esp-hal = { version = "~1.2.2", features = ["esp32s3", "unstable"] }
+```
+
+The `log` feature adds `board::init_logger()` (esp-println on the USB-Serial-JTAG console);
+leave it off to bring your own logger. Copy `.cargo/config.toml`, `rust-toolchain.toml` and
+the `build.rs` of `examples/` for the target, the linker setup and the toolchain pin.
+
 ## Tests
 
 The hardware-independent modules have unit tests that run on a PC. Give the host
@@ -490,6 +508,17 @@ target explicitly and use stable Rust:
 
 ```bash
 cargo +stable test --workspace --lib --target aarch64-apple-darwin
+```
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these tests on Linux, and
+with the esp toolchain `cargo fmt --check`, `cargo clippy -D warnings` (the board crate with
+and without `log`) and a release build of every demo. To run the same checks locally:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --release --lib --bins -- -D warnings
+cargo clippy -p xiao-esp32s3-sense --release -- -D warnings
+cargo build --workspace --release --bins
 ```
 
 ## License

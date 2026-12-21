@@ -212,7 +212,10 @@ mod tests {
 
         let r = b"HTTP/1.1 302 Found\r\nTransfer-Encoding: chunked\r\n\r\n";
         let head = parse_response_head(r).unwrap();
-        assert_eq!((head.status, head.content_length, head.chunked), (302, None, true));
+        assert_eq!(
+            (head.status, head.content_length, head.chunked),
+            (302, None, true)
+        );
 
         assert_eq!(parse_response_head(b"HTTP/1.1 200 OK\r\nX: y\r\n"), None);
         assert_eq!(parse_response_head(b"SPDY 200 OK\r\n\r\n"), None);

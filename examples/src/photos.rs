@@ -73,10 +73,7 @@ impl PhotoName {
     /// The name for photo `number` of `kind`. `None` above [`MAX_NUMBER`].
     #[must_use]
     pub fn new(kind: Kind, number: u32) -> Option<Self> {
-        (number <= MAX_NUMBER).then_some(Self {
-            number,
-            kind,
-        })
+        (number <= MAX_NUMBER).then_some(Self { number, kind })
     }
 
     /// Parses a short name: base name (`M0000042`) and extension (`JPG`), as
@@ -119,7 +116,12 @@ impl PhotoName {
 
 impl fmt::Display for PhotoName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}{:07}.JPG", char::from(self.kind.letter()), self.number)
+        write!(
+            f,
+            "{}{:07}.JPG",
+            char::from(self.kind.letter()),
+            self.number
+        )
     }
 }
 

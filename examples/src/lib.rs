@@ -23,10 +23,10 @@ pub mod time;
 
 // Board code.
 #[cfg(target_arch = "xtensa")]
-pub mod photo_store;
-#[cfg(target_arch = "xtensa")]
 pub mod demo;
 #[cfg(target_arch = "xtensa")]
 pub mod https;
 #[cfg(target_arch = "xtensa")]
 pub mod net;
+#[cfg(target_arch = "xtensa")]
+pub mod photo_store;
