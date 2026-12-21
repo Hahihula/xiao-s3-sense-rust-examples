@@ -58,7 +58,8 @@ use xiao_esp32s3_sense::{
     camera::{Camera, FrameSize, MAX_FRAME_BYTES},
     camera_pins,
 };
-use xiao_esp32s3_sense_examples::{demo::halt, http, net};
+use xiao_esp32s3_sense_app::{http, net};
+use xiao_esp32s3_sense_examples::demo::halt;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 

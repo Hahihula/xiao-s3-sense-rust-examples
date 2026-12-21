@@ -64,8 +64,7 @@ use xiao_esp32s3_sense::{
     jpeg_dc::LumaMapper,
     motion::{Config as MotionConfig, MotionDetector},
 };
-use xiao_esp32s3_sense_examples::{
-    demo::halt,
+use xiao_esp32s3_sense_app::{
     https::{self, HttpsClient},
     net::{self, Clock, NTP_SERVER},
     photos::Kind,
@@ -74,6 +73,7 @@ use xiao_esp32s3_sense_examples::{
         parse_updates, photo_form_head, send_message_body,
     },
 };
+use xiao_esp32s3_sense_examples::demo::halt;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 

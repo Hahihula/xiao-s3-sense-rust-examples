@@ -17,6 +17,7 @@ libm         = { workspace = true }
 # The demos and their helpers, only for the ESP32-S3.
 [target.'cfg(target_arch = "xtensa")'.dependencies]
 xiao-esp32s3-sense     = { workspace = true, features = ["log"] }
+xiao-esp32s3-sense-app = { workspace = true }
 esp-hal                = { workspace = true }
 esp-rtos               = { workspace = true }
 esp-radio              = { workspace = true }
@@ -24,9 +25,6 @@ trouble-host           = { workspace = true }
 bt-hci                 = { workspace = true }
 embassy-net            = { workspace = true }
 embedded-io-async      = { workspace = true }
-sntpc                  = { workspace = true }
-sntpc-net-embassy      = { workspace = true }
-sntpc-time-embassy     = { workspace = true }
 esp-bootloader-esp-idf = { workspace = true }
 esp-alloc              = { workspace = true }
 esp-backtrace          = { workspace = true }
@@ -35,6 +33,4 @@ log                    = { workspace = true }
 embassy-executor       = { workspace = true }
 embassy-futures        = { workspace = true }
 embassy-sync           = { workspace = true }
-critical-section       = { workspace = true }
 static_cell            = { workspace = true }
-mbedtls-rs             = { workspace = true }

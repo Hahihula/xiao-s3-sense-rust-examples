@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test -p xiao-esp32s3-sense -p xiao-esp32s3-sense-examples --lib --target x86_64-unknown-linux-gnu
+      - run: cargo test -p xiao-esp32s3-sense -p xiao-esp32s3-sense-app -p xiao-esp32s3-sense-examples --lib --target x86_64-unknown-linux-gnu
 
   # Formatting, lints and a release build of the library and every demo for
   # the chip, with the Xtensa toolchain pinned in `rust-toolchain.toml`.
@@ -49,6 +49,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --release --lib --bins -- -D warnings
       - run: cargo clippy -p xiao-esp32s3-sense --release -- -D warnings   # without the `log` feature
+      # The libraries' API docs (broken intra-doc links fail the build).
+      - run: cargo doc -p xiao-esp32s3-sense -p xiao-esp32s3-sense-app --no-deps --release
+        env:
+          RUSTDOCFLAGS: -D warnings
       # No WIFI_* / TELEGRAM_* variables: the demos build without them (Wi-Fi
       # demos only scan, the bot asks for a token at start-up).
       - run: cargo build --workspace --release --bins

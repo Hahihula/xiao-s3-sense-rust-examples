@@ -12,8 +12,8 @@ use core::fmt::Write;
 
 /// Just enough JSON to pick values out of the API's answers.
 ///
-/// Values are handled as raw text slices of the input: [`get`] finds a
-/// member of an object, [`items`] walks an array, and [`as_string`] decodes
+/// Values are handled as raw text slices of the input: [`get`](json::get) finds a
+/// member of an object, [`items`](json::items) walks an array, and [`as_string`](json::as_string) decodes
 /// a string (escapes included). Nothing is validated beyond what finding a
 /// value needs.
 pub mod json {

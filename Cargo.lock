@@ -3638,11 +3638,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "xiao-esp32s3-sense-app"
+version = "0.1.0"
+dependencies = [
+ "embassy-executor",
+ "embassy-futures",
+ "embassy-net",
+ "embassy-time",
+ "esp-hal",
+ "esp-radio",
+ "log",
+ "mbedtls-rs",
+ "sntpc",
+ "sntpc-net-embassy",
+ "sntpc-time-embassy",
+ "static_cell",
+ "xiao-esp32s3-sense",
+]
+
+[[package]]
 name = "xiao-esp32s3-sense-examples"
 version = "0.1.0"
 dependencies = [
  "bt-hci",
- "critical-section",
  "embassy-executor",
  "embassy-futures",
  "embassy-net",
@@ -3658,13 +3676,10 @@ dependencies = [
  "esp-rtos",
  "libm",
  "log",
- "mbedtls-rs",
- "sntpc",
- "sntpc-net-embassy",
- "sntpc-time-embassy",
  "static_cell",
  "trouble-host",
  "xiao-esp32s3-sense",
+ "xiao-esp32s3-sense-app",
 ]
 
 [[package]]

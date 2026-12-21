@@ -41,11 +41,14 @@ Log verbosity follows `ESP_LOG` (default `info`), for example
 
 ## Project layout
 
-The repository is a Cargo workspace with two crates:
+The repository is a Cargo workspace with three crates:
 
 - **`xiao-esp32s3-sense`**: the board library. Pin map, start-up, PSRAM, user LED, BOOT button,
   touch, temperature sensor, and the Sense board drivers (camera, microphone, microSD).
-- **`xiao-esp32s3-sense-examples`** (`examples/`): the demos, plus app-level helpers.
+- **`xiao-esp32s3-sense-app`**: the app-level helper library on top of it. Wi-Fi, NTP,
+  HTTP, HTTPS (Mbed TLS), the Telegram Bot API, photos on the SD card.
+- **`xiao-esp32s3-sense-examples`** (`examples/`): the demos, plus the few helpers only they
+  need.
 
 | Path | Contents |
 |------|----------|
@@ -61,17 +64,17 @@ The repository is a Cargo workspace with two crates:
 | `xiao-esp32s3-sense/src/jpeg_dc.rs` | Brightness map of a JPEG from the luma DC coefficients only, rejects damaged frames (host-tested against libjpeg) |
 | `xiao-esp32s3-sense/src/motion.rs` | Motion detection on brightness maps: adaptive background, exposure compensation, consecutive-frame check (host-tested) |
 | `xiao-esp32s3-sense/src/sdcard.rs` | microSD in SPI mode: `embedded-sdmmc` card driver behind a `BlockDevice` wrapper that tolerates cards without a CSD checksum |
+| `xiao-esp32s3-sense-app/src/net.rs` | Wi-Fi station with reconnect and signal strength, embassy-net stack with DHCP, DNS check, NTP clock (`sntpc`) |
+| `xiao-esp32s3-sense-app/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers, response parsing, chunked bodies (host-tested) |
+| `xiao-esp32s3-sense-app/src/time.rs` | UTC dates from Unix time (host-tested) |
+| `xiao-esp32s3-sense-app/src/photos.rs` | Photo file names (`M0000042.JPG`) and numbering (host-tested) |
+| `xiao-esp32s3-sense-app/src/photo_store.rs` | Photos in `CAM/` on the SD card: save, list, read, delete |
+| `xiao-esp32s3-sense-app/src/https.rs` | HTTPS client: Mbed TLS with the SHA/RSA/AES accelerators and the TRNG, certificate check |
+| `xiao-esp32s3-sense-app/src/ca_bundle.rs`, `certs/ca-bundle.bin` | Mozilla root certificates in esp-idf's bundle format, looked up in flash |
+| `xiao-esp32s3-sense-app/src/telegram.rs` | Telegram Bot API: minimal JSON reader, updates, commands, request bodies (host-tested) |
 | `examples/src/demo.rs` | The `start!` macro the demos begin with, `halt` |
 | `examples/src/level.rs` | Sound levels: DC blocker, RMS/peak in dBFS, text bar (host-tested) |
 | `examples/src/stats.rs` | Randomness statistics: bit count, byte chi-square, unbiased dice (host-tested) |
-| `examples/src/net.rs` | Wi-Fi station with reconnect and signal strength, embassy-net stack with DHCP, DNS check, NTP clock (`sntpc`) |
-| `examples/src/http.rs` | Minimal HTTP/1.1: request line, query parameters, response headers, response parsing, chunked bodies (host-tested) |
-| `examples/src/time.rs` | UTC dates from Unix time (host-tested) |
-| `examples/src/photos.rs` | Photo file names (`M0000042.JPG`) and numbering (host-tested) |
-| `examples/src/photo_store.rs` | Photos in `CAM/` on the SD card: save, list, read, delete |
-| `examples/src/https.rs` | HTTPS client: Mbed TLS with the SHA/RSA/AES accelerators and the TRNG, certificate check |
-| `examples/src/ca_bundle.rs`, `certs/ca-bundle.bin` | Mozilla root certificates in esp-idf's bundle format, looked up in flash |
-| `examples/src/telegram.rs` | Telegram Bot API: minimal JSON reader, updates, commands, request bodies (host-tested) |
 | `examples/assets/*.html` | The web pages of demos 06, 12 and 13 (embedded with `include_str!`) |
 | `examples/build.rs` | Linker script (`linkall.x`) and hints for common link errors |
 | `examples/src/bin/NN_*.rs` | The demos |
@@ -486,13 +489,16 @@ the camera's DMA ring, 160 KiB of extra heap left a 13 KiB stack and the demo ov
 start-up. 112 KiB leaves a 125 KiB stack and enough heap for TLS (about 40 KiB per
 connection).
 
-## Using the board crate in your own firmware
+## Using the libraries in your own firmware
 
-`xiao-esp32s3-sense` is not on crates.io. Depend on a tagged release of this repository:
+`xiao-esp32s3-sense` and `xiao-esp32s3-sense-app` are not on crates.io. Depend on a tagged
+release of this repository:
 
 ```toml
 [dependencies]
 xiao-esp32s3-sense = { git = "https://github.com/Hahihula/xiao-s3-sense-rust-examples", tag = "v0.1.0", features = ["log"] }
+# Optional: Wi-Fi, NTP, HTTP(S), Telegram, photos on SD.
+xiao-esp32s3-sense-app = { git = "https://github.com/Hahihula/xiao-s3-sense-rust-examples", tag = "v0.1.0" }
 # Same esp-hal as the board crate; `~` keeps it on 1.2.x (its `unstable` API may change).
 esp-hal = { version = "~1.2.2", features = ["esp32s3", "unstable"] }
 ```
@@ -500,6 +506,13 @@ esp-hal = { version = "~1.2.2", features = ["esp32s3", "unstable"] }
 The `log` feature adds `board::init_logger()` (esp-println on the USB-Serial-JTAG console);
 leave it off to bring your own logger. Copy `.cargo/config.toml`, `rust-toolchain.toml` and
 the `build.rs` of `examples/` for the target, the linker setup and the toolchain pin.
+
+`xiao-esp32s3-sense-app` builds Mbed TLS from C source, so it needs CMake and the Xtensa GCC
+from `export-esp.sh` (see [Requirements](#requirements)). Wi-Fi credentials can come from
+anywhere at run time: `net::station_config(ssid, password)`, then `net::init_wifi` and
+`net::start_wifi`; `net::start_wifi_from_env` is the shortcut the demos use, reading
+`WIFI_SSID` / `WIFI_PASSWORD` at build time. The library never logs the Wi-Fi password, a
+bot token, or an HTTPS request path.
 
 ## Tests
 
@@ -512,12 +525,14 @@ cargo +stable test --workspace --lib --target aarch64-apple-darwin
 
 CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs these tests on Linux, and
 with the esp toolchain `cargo fmt --check`, `cargo clippy -D warnings` (the board crate with
-and without `log`) and a release build of every demo. To run the same checks locally:
+and without `log`), the libraries' rustdoc with `-D warnings` and a release build of every
+demo. To run the same checks locally:
 
 ```bash
 cargo fmt --all --check
 cargo clippy --workspace --release --lib --bins -- -D warnings
 cargo clippy -p xiao-esp32s3-sense --release -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc -p xiao-esp32s3-sense -p xiao-esp32s3-sense-app --no-deps --release
 cargo build --workspace --release --bins
 ```
 

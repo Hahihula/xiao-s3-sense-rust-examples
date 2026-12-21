@@ -1,0 +1,33 @@
+[package]
+name         = "xiao-esp32s3-sense-app"
+description  = "App-level helpers for the Seeed XIAO ESP32-S3 Sense: Wi-Fi with reconnect, DHCP, NTP, HTTPS with Mbed TLS and the Mozilla roots, minimal HTTP, Telegram Bot API, photos on the microSD card"
+edition.workspace      = true
+rust-version.workspace = true
+version.workspace      = true
+license.workspace      = true
+repository.workspace   = true
+readme       = "../README.md"
+keywords     = ["esp32s3", "embedded", "no-std", "wifi", "telegram"]
+categories   = ["embedded", "no-std", "network-programming"]
+
+# Always built: the hardware-independent modules (`http`, `telegram`, `photos`,
+# `time`, the CA bundle parser), unit-tested on a PC:
+# `cargo +stable test -p xiao-esp32s3-sense-app --target <host triple>`.
+[dependencies]
+
+# Networking, TLS and the SD photo store, only for the ESP32-S3.
+[target.'cfg(target_arch = "xtensa")'.dependencies]
+xiao-esp32s3-sense = { workspace = true }
+esp-hal            = { workspace = true }
+esp-radio          = { workspace = true }
+embassy-executor   = { workspace = true }
+embassy-futures    = { workspace = true }
+embassy-net        = { workspace = true }
+embassy-time       = { workspace = true }
+sntpc              = { workspace = true }
+sntpc-net-embassy  = { workspace = true }
+sntpc-time-embassy = { workspace = true }
+static_cell        = { workspace = true }
+log                = { workspace = true }
+# Compiled from C source with the Xtensa GCC from `export-esp.sh` (and CMake).
+mbedtls-rs         = { workspace = true }

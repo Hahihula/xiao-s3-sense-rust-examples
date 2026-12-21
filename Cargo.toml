@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members  = ["xiao-esp32s3-sense", "examples"]
+members  = ["xiao-esp32s3-sense", "xiao-esp32s3-sense-app", "examples"]
 
 [workspace.package]
 edition      = "2024"
@@ -12,6 +12,7 @@ repository   = "https://github.com/Hahihula/xiao-s3-sense-rust-examples"
 # One version of each dependency for the library and the demos.
 [workspace.dependencies]
 xiao-esp32s3-sense = { path = "xiao-esp32s3-sense" }
+xiao-esp32s3-sense-app = { path = "xiao-esp32s3-sense-app" }
 
 esp-hal = { version = "~1.2.2", features = ["esp32s3", "log-04", "unstable"] }
 esp-rtos = { version = "0.4.0", features = ["embassy", "esp-alloc", "esp-radio", "esp32s3", "log-04"] }

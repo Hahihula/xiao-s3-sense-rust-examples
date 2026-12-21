@@ -71,13 +71,13 @@ use xiao_esp32s3_sense::{
         embedded_sdmmc::{TimeSource, Timestamp},
     },
 };
-use xiao_esp32s3_sense_examples::{
-    demo::halt,
+use xiao_esp32s3_sense_app::{
     http,
     net::{self, Clock, NTP_SERVER},
     photo_store::PhotoStore,
     photos::{Kind, PhotoName},
 };
+use xiao_esp32s3_sense_examples::demo::halt;
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
@@ -428,7 +428,7 @@ async fn net_task(spawner: Spawner, stack: Stack<'static>) {
         match Clock::sync(stack, NTP_SERVER).await {
             Ok(clock) => {
                 if CLOCK.lock(Cell::get).is_none() {
-                    info!("NTP: {} UTC, photos get this date", clock.now());
+                    info!("NTP: {}, photos get this date", clock.now());
                 }
                 CLOCK.lock(|c| c.set(Some(clock)));
                 Timer::after(Duration::from_secs(3600)).await;

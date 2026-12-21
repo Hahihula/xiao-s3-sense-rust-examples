@@ -47,7 +47,7 @@ use esp_radio::wifi::{
 };
 use log::{error, info, warn};
 use xiao_esp32s3_sense::board::UserLed;
-use xiao_esp32s3_sense_examples::{
+use xiao_esp32s3_sense_app::{
     http,
     net::{self, Clock, NTP_SERVER},
 };
