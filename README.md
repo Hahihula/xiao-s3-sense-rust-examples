@@ -446,7 +446,8 @@ Setup:
 | `/photo` (or BOOT) | a picture now |
 | `/timelapse 60` | a picture every 60 s, the first one right away (10 to 86400 s, `0` = off) |
 | `/motion`, `/motion 30` | a picture when something moves, at most one every 10 s; the number is the changed area in per mille (default 15) |
-| `/stop` | time-lapse and motion off |
+| `/lowpower`, `/lowpower 30` | motion pictures with the radio off in between (below); the number is the same as for `/motion` |
+| `/stop` | time-lapse, motion and low-power mode off |
 | `/status` | modes, frame rate, pictures sent, Wi-Fi signal, free heap, uptime |
 | `/help`, `/start` | the command list |
 
@@ -470,8 +471,26 @@ How it works:
   first request. Without a time, every certificate counts as expired, never as valid. At
   start-up a self-test repeats one request with the clock 30 years ahead, which must fail
   (`TLS self-test: an expired certificate is rejected` in the log).
-- The camera never waits for the network. A motion or time-lapse picture taken while the
-  previous one is still uploading is skipped and counted in `/status`.
+- The camera never waits for the network. Up to 4 pictures wait in PSRAM for their upload. A
+  motion or time-lapse picture that finds all 4 buffers taken is skipped and counted in
+  `/status`.
+
+Low-power motion capture (`/lowpower`):
+
+1. The bot stays online for 60 s after your last command. Motion pictures are sent right away.
+2. Then it disconnects, stops the Wi-Fi driver and powers the radio down. The camera and the
+   motion detector keep running.
+3. When something moves, the camera takes up to 4 pictures, 1 s apart while the motion lasts,
+   and the radio comes back at the first one. A new burst starts at most every 30 s.
+4. The bot sends the pictures (the caption has the time they were taken), answers the commands
+   that arrived in the meantime, and switches the radio off again. A command keeps it online
+   for another 60 s.
+
+While the radio is off the bot can't hear you: `/stop` takes effect at the next motion or when
+you press BOOT, which also takes a picture. `/motion` and `/timelapse` end the mode too. If the
+network doesn't come up within 60 s, the pictures stay in PSRAM, the radio goes off and the
+next attempt is 5 minutes later. Only the radio is switched off: the camera streams and the CPU
+runs as before, so this is far from deep-sleep current.
 
 The root certificates (`examples/src/certs/ca-bundle.bin`) are Mozilla's list in esp-idf's
 bundle format: each root's name and public key, about 54 KiB of flash and no RAM. Mbed TLS

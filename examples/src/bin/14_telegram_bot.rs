@@ -8,8 +8,17 @@
 //! - `/timelapse 60`: a picture every 60 s, the first right away (`0` = off)
 //! - `/motion`: a picture when something moves, at most one per 10 s;
 //!   `/motion 30` also sets the sensitivity (changed area in ‰, default 15)
-//! - `/stop`: time-lapse and motion off
+//! - `/lowpower`: motion pictures with the radio off in between (see below);
+//!   `/lowpower 30` also sets the sensitivity
+//! - `/stop`: time-lapse, motion and low-power mode off
 //! - `/status`: modes, frame rate, photos sent, Wi-Fi, heap, uptime
+//!
+//! In low-power mode the bot stays online for a minute after the last command,
+//! then disconnects from Wi-Fi and powers the radio down. The camera keeps
+//! watching. When something moves it takes a burst of pictures, the radio
+//! comes back, the bot sends them, answers the commands that arrived in the
+//! meantime (so `/stop` works, but only then) and switches the radio off
+//! again. BOOT wakes it too.
 //!
 //! Only the chat in `TELEGRAM_CHAT_ID` controls the camera and gets the
 //! pictures. Without it, the bot answers every message with that chat's id,
@@ -48,10 +57,9 @@ use embassy_futures::select::{Either, select};
 use embassy_net::Stack;
 use embassy_sync::{
     blocking_mutex::{Mutex as BlockingMutex, raw::CriticalSectionRawMutex},
-    mutex::Mutex,
-    signal::Signal,
+    channel::Channel,
 };
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_alloc::MemoryCapability;
 use esp_backtrace as _;
 use log::{info, warn};
@@ -66,12 +74,13 @@ use xiao_esp32s3_sense::{
 };
 use xiao_esp32s3_sense_app::{
     https::{self, HttpsClient},
-    net::{self, Clock, NTP_SERVER},
+    net::{self, Clock, NTP_SERVER, RadioSwitch},
     photos::Kind,
     telegram::{
         self, COMMANDS_JSON, Command, Message, PHOTO_CONTENT_TYPE, PHOTO_FORM_TAIL, parse_command,
         parse_updates, photo_form_head, send_message_body,
     },
+    time::DateTime,
 };
 use xiao_esp32s3_sense_examples::demo::halt;
 
@@ -91,6 +100,23 @@ const MAP_BYTES: usize = 200 * 150;
 const STATS_EVERY: Duration = Duration::from_secs(10);
 /// Motion pictures at most this often.
 const MOTION_GAP: Duration = Duration::from_secs(10);
+/// Low-power mode: pictures per burst, and the time between them. They wait in
+/// [`READY`] while Wi-Fi connects.
+const BURST_PICTURES: u8 = 4;
+const BURST_GAP: Duration = Duration::from_secs(1);
+/// Low-power mode: from the start of a burst to the next, so that constant
+/// motion doesn't keep the radio on.
+const BURST_EVERY: Duration = Duration::from_secs(30);
+/// Low-power mode: how long the bot stays online after a command.
+const AWAKE: Duration = Duration::from_secs(60);
+/// Low-power mode: how long to wait for the network after switching the radio
+/// on, and how long the radio then stays off before the next attempt.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(60);
+const WAKE_RETRY: Duration = Duration::from_secs(300);
+/// Low-power mode: upload attempts per picture.
+const LOW_POWER_ATTEMPTS: u8 = 3;
+/// Picture buffers (in PSRAM, [`MAX_FRAME_BYTES`] each).
+const PICTURES: usize = BURST_PICTURES as usize;
 /// `/timelapse` without a number.
 const DEFAULT_TIMELAPSE_S: u32 = 60;
 /// Telegram allows about one message per second and chat; keep well below.
@@ -109,6 +135,9 @@ const RESPONSE_BYTES: usize = 32 * 1024;
 /// Seconds between time-lapse pictures, 0 = off.
 static TIMELAPSE_S: AtomicU32 = AtomicU32::new(0);
 static MOTION_ON: AtomicBool = AtomicBool::new(false);
+/// Low-power mode. It has its own motion pictures: `MOTION_ON` and the
+/// time-lapse are off meanwhile.
+static LOW_POWER: AtomicBool = AtomicBool::new(false);
 /// Sensitivity: changed area in ‰.
 static PERMILLE: AtomicU16 = AtomicU16::new(15);
 /// A picture was asked for (`/photo` or BOOT).
@@ -119,25 +148,32 @@ static FPS_X10: AtomicU32 = AtomicU32::new(0);
 static MOTION_NOW: AtomicU16 = AtomicU16::new(0);
 static SENT: [AtomicU32; 3] = [AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0)];
 static FAILED: AtomicU32 = AtomicU32::new(0);
-/// Pictures the camera took while the previous one was still being sent.
+/// Pictures not taken because all buffers were waiting to be sent.
 static SKIPPED: AtomicU32 = AtomicU32::new(0);
 /// Wall clock, once NTP has answered.
 static CLOCK: BlockingMutex<CriticalSectionRawMutex, Cell<Option<Clock>>> =
     BlockingMutex::new(Cell::new(None));
 
-/// The picture waiting to be sent, in PSRAM. The bot holds the lock while it
-/// uploads; the camera only ever `try_lock`s it, so it never waits.
-struct Outbox {
+/// A picture on its way to the chat.
+struct Picture {
+    /// In PSRAM.
     data: &'static mut [u8],
     len: usize,
-    /// `None`: empty.
-    kind: Option<Kind>,
+    kind: Kind,
     permille: u16,
+    taken: Instant,
 }
 
-static OUTBOX: Mutex<CriticalSectionRawMutex, Option<Outbox>> = Mutex::new(None);
-/// Signalled when the camera has put a picture into [`OUTBOX`].
-static PHOTO_READY: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+/// Empty buffers. The camera only ever `try_receive`s one, so it never waits.
+static FREE: Channel<CriticalSectionRawMutex, &'static mut [u8], PICTURES> = Channel::new();
+/// Pictures waiting for the bot to send them, oldest first.
+static READY: Channel<CriticalSectionRawMutex, Picture, PICTURES> = Channel::new();
+
+/// Hands a picture's buffer back to the camera.
+fn free(buffer: &'static mut [u8]) {
+    // There are only as many buffers as the channel has room for.
+    let _ = FREE.try_send(buffer);
+}
 
 #[allow(
     clippy::large_stack_frames,
@@ -194,15 +230,12 @@ async fn main(spawner: Spawner) -> ! {
     };
     let (w, h) = FRAME_SIZE.size();
     info!("Camera: {w} x {h}, quality {QUALITY}. BOOT sends a photo");
-    *OUTBOX.lock().await = Some(Outbox {
-        data: psram_buffer(MAX_FRAME_BYTES),
-        len: 0,
-        kind: None,
-        permille: 0,
-    });
+    for _ in 0..PICTURES {
+        free(psram_buffer(MAX_FRAME_BYTES));
+    }
     spawner.spawn(button_task(BootButton::new(p.GPIO0)).expect("spawn button task"));
 
-    let Some(stack) = net::start_wifi_from_env(&spawner, p.WIFI) else {
+    let Some((stack, radio)) = net::start_switchable_wifi_from_env(&spawner, p.WIFI) else {
         halt("this demo needs Wi-Fi", "set WIFI_SSID / WIFI_PASSWORD").await;
     };
     let client = HttpsClient::new(stack, p.RNG, p.ADC1, p.SHA, p.RSA, p.AES);
@@ -211,8 +244,9 @@ async fn main(spawner: Spawner) -> ! {
         buf: psram_buffer(RESPONSE_BYTES),
         token,
         owner,
+        awake_until: Instant::now(),
     };
-    spawner.spawn(bot_task(stack, bot).expect("spawn bot task"));
+    spawner.spawn(bot_task(stack, radio, bot).expect("spawn bot task"));
 
     camera_loop(&mut camera).await
 }
@@ -253,6 +287,31 @@ fn check_token(token: &str) {
     }
 }
 
+/// Paces the pictures of low-power mode: bursts of [`BURST_PICTURES`],
+/// [`BURST_GAP`] apart, starting at most every [`BURST_EVERY`].
+#[derive(Default)]
+struct Burst {
+    started: Option<Instant>,
+    last: Option<Instant>,
+    count: u8,
+}
+
+impl Burst {
+    /// Whether to take a picture of the motion at `now`; counts it if so.
+    fn due(&mut self, now: Instant) -> bool {
+        if self.started.is_none_or(|t| now - t >= BURST_EVERY) {
+            self.started = Some(now);
+            self.count = 0;
+        }
+        if self.count >= BURST_PICTURES || self.last.is_some_and(|t| now - t < BURST_GAP) {
+            return false;
+        }
+        self.last = Some(now);
+        self.count += 1;
+        true
+    }
+}
+
 /// Captures frames, detects motion and hands pictures to the bot, forever.
 #[allow(
     clippy::large_stack_frames,
@@ -268,6 +327,7 @@ async fn camera_loop(camera: &mut Camera<'_>) -> ! {
     let mut timelapse_s = 0;
     let mut next_timelapse = Instant::now();
     let mut last_motion_photo: Option<Instant> = None;
+    let mut burst = Burst::default();
 
     let mut stats_since = Instant::now();
     let mut frames = 0u32;
@@ -313,6 +373,8 @@ async fn camera_loop(camera: &mut Camera<'_>) -> ! {
         let now = Instant::now();
         let kind = if PHOTO_REQUEST.swap(false, Ordering::Relaxed) {
             Some(Kind::Photo)
+        } else if motion.detected && LOW_POWER.load(Ordering::Relaxed) && burst.due(now) {
+            Some(Kind::Motion)
         } else if motion.detected
             && MOTION_ON.load(Ordering::Relaxed)
             && last_motion_photo.is_none_or(|t| now - t >= MOTION_GAP)
@@ -334,7 +396,7 @@ async fn camera_loop(camera: &mut Camera<'_>) -> ! {
             } else {
                 SKIPPED.fetch_add(1, Ordering::Relaxed);
                 info!(
-                    "{} picture skipped: the previous one is still being sent",
+                    "{} picture skipped: {PICTURES} others are waiting to be sent",
                     kind.name()
                 );
             }
@@ -363,21 +425,21 @@ async fn camera_loop(camera: &mut Camera<'_>) -> ! {
     }
 }
 
-/// Puts `jpeg` into the outbox for the bot. `false` if the outbox is busy
-/// (the previous picture is still being sent).
+/// Queues `jpeg` for the bot. `false` if all buffers are in use.
 fn post(kind: Kind, jpeg: &[u8], permille: u16) -> bool {
-    let Ok(mut outbox) = OUTBOX.try_lock() else {
+    let Ok(data) = FREE.try_receive() else {
         return false;
     };
-    let Some(outbox) = outbox.as_mut().filter(|o| o.kind.is_none()) else {
-        return false;
+    data[..jpeg.len()].copy_from_slice(jpeg);
+    let picture = Picture {
+        data,
+        len: jpeg.len(),
+        kind,
+        permille,
+        taken: Instant::now(),
     };
-    outbox.data[..jpeg.len()].copy_from_slice(jpeg);
-    outbox.len = jpeg.len();
-    outbox.kind = Some(kind);
-    outbox.permille = permille;
-    PHOTO_READY.signal(());
-    true
+    // There is room: `READY` holds as many pictures as there are buffers.
+    READY.try_send(picture).is_ok()
 }
 
 /// A never-freed, zeroed buffer of `len` bytes in PSRAM.
@@ -411,6 +473,8 @@ struct Bot {
     token: &'static str,
     /// The chat in `TELEGRAM_CHAT_ID`.
     owner: Option<i64>,
+    /// In low-power mode the radio stays on until then.
+    awake_until: Instant,
 }
 
 impl Bot {
@@ -454,25 +518,19 @@ impl Bot {
         }
     }
 
-    /// Sends the picture in the outbox to the owner's chat and empties it.
+    /// Sends `picture` to the owner's chat and frees its buffer.
     #[allow(
         clippy::large_stack_frames,
         reason = "part of the bot task's future, which embassy keeps in a static pool"
     )]
-    async fn send_photo(&mut self) {
-        let mut outbox = OUTBOX.lock().await;
-        let Some(outbox) = outbox.as_mut() else {
-            return;
-        };
-        let Some(kind) = outbox.kind else {
-            return;
-        };
+    async fn send_photo(&mut self, picture: Picture) {
+        let kind = picture.kind;
         let Some(owner) = self.owner else {
             info!(
                 "{} picture dropped: no TELEGRAM_CHAT_ID to send it to",
                 kind.name()
             );
-            outbox.kind = None;
+            free(picture.data);
             return;
         };
         let mut caption = match kind {
@@ -480,40 +538,56 @@ impl Bot {
             Kind::Timelapse => String::from("\u{23f1} Time-lapse"),
             Kind::Motion => format!(
                 "\u{1f3c3} Motion: {} \u{2030} of the picture changed",
-                outbox.permille
+                picture.permille
             ),
         };
         if let Some(clock) = CLOCK.lock(Cell::get) {
-            let _ = write!(caption, "\n{}", clock.now());
+            // When it was taken: in low-power mode that is a while ago.
+            let taken = clock.unix() - picture.taken.elapsed().as_secs();
+            let _ = write!(caption, "\n{}", DateTime::from_unix(taken));
         }
         let head = photo_form_head(owner, &caption);
-        let jpeg = &outbox.data[..outbox.len];
-        let t0 = Instant::now();
+        let jpeg = &picture.data[..picture.len];
         let parts = [head.as_bytes(), jpeg, PHOTO_FORM_TAIL.as_bytes()];
-        match self
-            .call(
-                "sendPhoto",
-                PHOTO_CONTENT_TYPE,
-                &parts,
-                Duration::from_secs(30),
-            )
-            .await
-        {
-            Ok(_) => {
-                SENT[kind.index()].fetch_add(1, Ordering::Relaxed);
-                info!(
-                    "{} picture sent: {} KiB in {} ms",
-                    kind.name(),
-                    jpeg.len() / 1024,
-                    t0.elapsed().as_millis()
-                );
-            }
-            Err(e) => {
-                FAILED.fetch_add(1, Ordering::Relaxed);
-                warn!("sendPhoto failed: {e}");
+        // Nobody can ask again for a picture taken while the bot was offline.
+        let mut attempts = if LOW_POWER.load(Ordering::Relaxed) {
+            LOW_POWER_ATTEMPTS
+        } else {
+            1
+        };
+        loop {
+            let t0 = Instant::now();
+            let result = self
+                .call(
+                    "sendPhoto",
+                    PHOTO_CONTENT_TYPE,
+                    &parts,
+                    Duration::from_secs(30),
+                )
+                .await;
+            attempts -= 1;
+            match result {
+                Ok(_) => {
+                    SENT[kind.index()].fetch_add(1, Ordering::Relaxed);
+                    info!(
+                        "{} picture sent: {} KiB in {} ms",
+                        kind.name(),
+                        jpeg.len() / 1024,
+                        t0.elapsed().as_millis()
+                    );
+                    break;
+                }
+                Err(e) => {
+                    warn!("sendPhoto failed: {e} ({attempts} attempts left)");
+                    if attempts == 0 {
+                        FAILED.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                    Timer::after(Duration::from_secs(2)).await;
+                }
             }
         }
-        outbox.kind = None;
+        free(picture.data);
     }
 
     /// Answers one message.
@@ -539,6 +613,8 @@ impl Bot {
             warn!("ignored a message from chat {chat} (not TELEGRAM_CHAT_ID)");
             return;
         }
+        // Low-power mode: stay online for the next command.
+        self.awake_until = Instant::now() + AWAKE;
         let command = parse_command(&text).unwrap_or(Command::Help);
         info!(
             "command from {}: {command:?}",
@@ -550,7 +626,8 @@ impl Bot {
                  /photo - a photo now\n\
                  /timelapse 60 - a photo every 60 s (0 = off)\n\
                  /motion - a photo when something moves; /motion 30 = less sensitive\n\
-                 /stop - time-lapse and motion off\n\
+                 /lowpower - motion photos with Wi-Fi off in between; /lowpower 30 = less sensitive\n\
+                 /stop - time-lapse, motion and low-power mode off\n\
                  /status - what the camera is doing",
             ),
             Command::Photo => {
@@ -566,17 +643,19 @@ impl Bot {
                     format!("The interval must be {MIN_TIMELAPSE_S} to 86400 s (or 0 = off).")
                 }
                 s => {
+                    LOW_POWER.store(false, Ordering::Relaxed);
                     TIMELAPSE_S.store(s, Ordering::Relaxed);
                     format!("Time-lapse on: a photo every {s} s, the first one now.")
                 }
             },
-            Command::Motion(Some(p)) if !(1..=1000).contains(&p) => {
+            Command::Motion(Some(p)) | Command::LowPower(Some(p)) if !(1..=1000).contains(&p) => {
                 String::from("The sensitivity is the changed area in \u{2030}: 1 to 1000.")
             }
             Command::Motion(permille) => {
                 if let Some(p) = permille {
                     PERMILLE.store(p, Ordering::Relaxed);
                 }
+                LOW_POWER.store(false, Ordering::Relaxed);
                 MOTION_ON.store(true, Ordering::Relaxed);
                 format!(
                     "Motion alerts on: a photo when {} \u{2030} of the picture changes, \
@@ -585,15 +664,64 @@ impl Bot {
                     MOTION_GAP.as_secs()
                 )
             }
+            Command::LowPower(permille) => {
+                if let Some(p) = permille {
+                    PERMILLE.store(p, Ordering::Relaxed);
+                }
+                TIMELAPSE_S.store(0, Ordering::Relaxed);
+                MOTION_ON.store(false, Ordering::Relaxed);
+                LOW_POWER.store(true, Ordering::Relaxed);
+                format!(
+                    "Low-power motion capture on; time-lapse and /motion are off. Wi-Fi goes \
+                     off {} s after your last command and comes back when {} \u{2030} of the \
+                     picture changes, to send up to {BURST_PICTURES} photos.\n\
+                     While it is off I can't answer: commands, also /stop, wait until the next \
+                     motion or a press of BOOT.",
+                    AWAKE.as_secs(),
+                    PERMILLE.load(Ordering::Relaxed)
+                )
+            }
             Command::Stop => {
                 TIMELAPSE_S.store(0, Ordering::Relaxed);
                 MOTION_ON.store(false, Ordering::Relaxed);
-                String::from("Time-lapse and motion alerts off.")
+                LOW_POWER.store(false, Ordering::Relaxed);
+                String::from("Time-lapse, motion alerts and low-power mode off.")
             }
             Command::Status => status(),
             Command::Unknown => String::from("I don't know that command. /help lists mine."),
         };
         self.send_text(chat, &reply).await;
+    }
+
+    /// Whether low-power mode wants the radio off now.
+    fn sleep_due(&self) -> bool {
+        LOW_POWER.load(Ordering::Relaxed) && Instant::now() >= self.awake_until && READY.is_empty()
+    }
+}
+
+/// Low-power mode: powers the radio down until the camera has a picture, then
+/// connects again. Pictures wait in [`READY`] if the network is unreachable.
+async fn sleep_until_picture(stack: Stack<'static>, radio: &mut RadioSwitch) {
+    info!("low power: radio off until something moves");
+    radio.off().await;
+    loop {
+        READY.ready_to_receive().await;
+        let t0 = Instant::now();
+        info!("low power: picture taken, connecting");
+        radio.on();
+        if with_timeout(WAKE_TIMEOUT, stack.wait_config_up())
+            .await
+            .is_ok()
+        {
+            info!("low power: online after {} ms", t0.elapsed().as_millis());
+            return;
+        }
+        warn!(
+            "low power: no network, radio off, next attempt in {} s",
+            WAKE_RETRY.as_secs()
+        );
+        radio.off().await;
+        Timer::after(WAKE_RETRY).await;
     }
 }
 
@@ -610,7 +738,11 @@ fn status() -> String {
             let _ = writeln!(s, "Time-lapse: every {t} s");
         }
     }
-    if MOTION_ON.load(Ordering::Relaxed) {
+    let low_power = LOW_POWER.load(Ordering::Relaxed);
+    if low_power {
+        s.push_str("Low power: on, Wi-Fi off between motions\n");
+    }
+    if low_power || MOTION_ON.load(Ordering::Relaxed) {
         let _ = writeln!(
             s,
             "Motion: on at {} \u{2030} (now {} \u{2030})",
@@ -692,13 +824,14 @@ async fn check_expiry_enforced(bot: &mut Bot, unix: u64) {
 }
 
 /// Waits for the network, syncs the clock, then runs the bot: long-polls
-/// for commands and sends the camera's pictures.
+/// for commands and sends the camera's pictures. In low-power mode it switches
+/// the radio off in between.
 #[allow(
     clippy::large_stack_frames,
     reason = "the TLS session lives in the task's future, which embassy keeps in a static pool"
 )]
 #[embassy_executor::task]
-async fn bot_task(stack: Stack<'static>, mut bot: Bot) {
+async fn bot_task(stack: Stack<'static>, mut radio: RadioSwitch, mut bot: Bot) {
     stack.wait_config_up().await;
     net::print_config(stack);
     let clock = sync_clock(stack).await;
@@ -725,7 +858,6 @@ async fn bot_task(stack: Stack<'static>, mut bot: Bot) {
     }
 
     let mut offset: i64 = 0;
-    let mut photo_ready = false;
     loop {
         if synced_at.elapsed() >= CLOCK_RESYNC {
             // Quietly keep the old time if NTP doesn't answer now.
@@ -735,26 +867,34 @@ async fn bot_task(stack: Stack<'static>, mut bot: Bot) {
             }
             synced_at = Instant::now();
         }
-        if photo_ready || PHOTO_READY.try_take().is_some() {
-            photo_ready = false;
-            bot.send_photo().await;
+        if let Ok(picture) = READY.try_receive() {
+            bot.send_photo(picture).await;
             continue;
         }
         // Long poll, cut short when the camera has a picture: the updates
         // aren't confirmed yet, so Telegram sends them again next time.
+        // In low-power mode it ends when the radio goes off; right after a
+        // wake-up it only picks up the commands that are already waiting.
+        let poll_s = if LOW_POWER.load(Ordering::Relaxed) {
+            let awake = bot.awake_until.saturating_duration_since(Instant::now());
+            awake.as_secs().min(POLL_S)
+        } else {
+            POLL_S
+        };
         let method = format!(
-            "getUpdates?offset={offset}&timeout={POLL_S}&limit=5&allowed_updates=%5B%22message%22%5D"
+            "getUpdates?offset={offset}&timeout={poll_s}&limit=5&allowed_updates=%5B%22message%22%5D"
         );
-        let poll = bot.call(&method, "", &[], Duration::from_secs(POLL_S));
-        let result = select(poll, PHOTO_READY.wait()).await;
+        let poll = bot.call(&method, "", &[], Duration::from_secs(poll_s));
+        let result = select(poll, READY.ready_to_receive()).await;
         let len = match result {
-            Either::Second(()) => {
-                photo_ready = true;
-                continue;
-            }
+            Either::Second(()) => continue,
             Either::First(Ok(len)) => len,
             Either::First(Err(e)) => {
                 warn!("getUpdates failed: {e}");
+                if bot.sleep_due() {
+                    sleep_until_picture(stack, &mut radio).await;
+                    continue;
+                }
                 Timer::after(Duration::from_secs(5)).await;
                 continue;
             }
@@ -767,6 +907,11 @@ async fn bot_task(stack: Stack<'static>, mut bot: Bot) {
             Timer::after(Duration::from_secs(5)).await;
             continue;
         };
+        // Only when no command is left: there may be more than one answer's worth.
+        if updates.is_empty() && bot.sleep_due() {
+            sleep_until_picture(stack, &mut radio).await;
+            continue;
+        }
         for update in updates {
             offset = update.update_id + 1;
             let Some(message) = update.message else {

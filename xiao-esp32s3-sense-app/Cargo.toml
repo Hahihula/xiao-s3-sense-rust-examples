@@ -23,6 +23,7 @@ esp-radio          = { workspace = true }
 embassy-executor   = { workspace = true }
 embassy-futures    = { workspace = true }
 embassy-net        = { workspace = true }
+embassy-sync       = { workspace = true }
 embassy-time       = { workspace = true }
 sntpc              = { workspace = true }
 sntpc-net-embassy  = { workspace = true }

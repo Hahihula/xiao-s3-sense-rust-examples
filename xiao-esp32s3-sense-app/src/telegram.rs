@@ -308,7 +308,10 @@ pub enum Command {
     /// `/motion [permille]`: a picture when motion is detected, optionally
     /// with a new sensitivity (changed area in ‰).
     Motion(Option<u16>),
-    /// `/stop`: time-lapse and motion off.
+    /// `/lowpower [permille]`: like `/motion`, with the radio off until
+    /// something moves.
+    LowPower(Option<u16>),
+    /// `/stop`: time-lapse, motion and low-power mode off.
     Stop,
     /// `/status`
     Status,
@@ -338,6 +341,7 @@ pub fn parse_command(text: &str) -> Option<Command> {
         "photo" => Command::Photo,
         "timelapse" => number(arg).map_or(Command::Unknown, Command::Timelapse),
         "motion" => number(arg).map_or(Command::Unknown, Command::Motion),
+        "lowpower" => number(arg).map_or(Command::Unknown, Command::LowPower),
         "stop" => Command::Stop,
         "status" => Command::Status,
         _ => Command::Unknown,
@@ -349,7 +353,8 @@ pub const COMMANDS_JSON: &str = r#"{"commands":[
 {"command":"photo","description":"Take a photo now"},
 {"command":"timelapse","description":"A photo every n seconds: /timelapse 60, 0 = off"},
 {"command":"motion","description":"A photo when something moves: /motion [sensitivity 1-1000]"},
-{"command":"stop","description":"Time-lapse and motion off"},
+{"command":"lowpower","description":"Motion photos with Wi-Fi off in between: /lowpower [sensitivity 1-1000]"},
+{"command":"stop","description":"Time-lapse, motion and low-power mode off"},
 {"command":"status","description":"Camera and connection status"},
 {"command":"help","description":"What this bot can do"}]}"#;
 
@@ -486,6 +491,12 @@ mod tests {
             parse_command("/motion   25"),
             Some(Command::Motion(Some(25)))
         );
+        assert_eq!(parse_command("/lowpower"), Some(Command::LowPower(None)));
+        assert_eq!(
+            parse_command("/LowPower@SomeBot 30"),
+            Some(Command::LowPower(Some(30)))
+        );
+        assert_eq!(parse_command("/lowpower on"), Some(Command::Unknown));
         assert_eq!(parse_command("/stop@SomeBot"), Some(Command::Stop));
         assert_eq!(parse_command("/status"), Some(Command::Status));
         assert_eq!(parse_command("/selfdestruct"), Some(Command::Unknown));
@@ -508,7 +519,7 @@ mod tests {
         // The command menu is valid enough for our own reader.
         assert_eq!(
             json::items(json::get(COMMANDS_JSON, "commands").unwrap()).count(),
-            6
+            7
         );
     }
 }

@@ -19,6 +19,7 @@ use embassy_net::{
     dns::DnsQueryType,
     udp::{PacketMetadata, UdpSocket},
 };
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, signal::Signal};
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_hal::{peripherals::WIFI, rng::Rng};
 use esp_radio::wifi::{
@@ -37,6 +38,8 @@ const SOCKETS: usize = 6;
 const RECONNECT_DELAY: Duration = Duration::from_secs(5);
 /// A connect attempt normally finishes within a few seconds; give up after this.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+/// The stack notices a lost link right away; don't wait for it longer than this.
+const LINK_DOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How often the connection task refreshes [`rssi`].
 const RSSI_PERIOD: Duration = Duration::from_secs(5);
@@ -83,12 +86,21 @@ pub fn init_wifi(
     config: Option<WifiConfig>,
 ) -> Result<(WifiController<'static>, Interface), WifiError> {
     let interface = Interface::station();
+    let controller = new_controller(wifi, config)?;
+    Ok((controller, interface))
+}
+
+/// Powers the radio up and starts the Wi-Fi driver. Dropping the controller
+/// stops the driver, frees its memory and powers the radio down again.
+fn new_controller(
+    wifi: WIFI<'_>,
+    config: Option<WifiConfig>,
+) -> Result<WifiController<'_>, WifiError> {
     let controller_config = match config {
         Some(config) => ControllerConfig::default().with_initial_config(config),
         None => ControllerConfig::default(),
     };
-    let controller = WifiController::new(wifi, controller_config)?;
-    Ok((controller, interface))
+    WifiController::new(wifi, controller_config)
 }
 
 /// A random seed for the network stack.
@@ -104,6 +116,13 @@ pub fn start_wifi(
     controller: WifiController<'static>,
     interface: Interface,
 ) -> Stack<'static> {
+    let stack = start_stack(spawner, interface);
+    spawner.spawn(connection_task(controller).expect("spawn wifi task"));
+    stack
+}
+
+/// Creates the network stack with DHCP on `interface` and spawns its runner.
+fn start_stack(spawner: &Spawner, interface: Interface) -> Stack<'static> {
     static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
 
     let (stack, runner) = embassy_net::new(
@@ -114,7 +133,6 @@ pub fn start_wifi(
     );
 
     spawner.spawn(wifi_net_task(runner).expect("spawn net task"));
-    spawner.spawn(connection_task(controller).expect("spawn wifi task"));
     stack
 }
 
@@ -133,6 +151,113 @@ pub fn start_wifi_from_env(spawner: &Spawner, wifi: WIFI<'static>) -> Option<Sta
             warn!("Wi-Fi start failed: {e:?}");
             None
         }
+    }
+}
+
+/// Like [`start_wifi_from_env`], with a [`RadioSwitch`] to power the radio
+/// down and up again while the program runs.
+pub fn start_switchable_wifi_from_env(
+    spawner: &Spawner,
+    wifi: WIFI<'static>,
+) -> Option<(Stack<'static>, RadioSwitch)> {
+    let Some((ssid, password)) = credentials() else {
+        info!("WIFI_SSID not set at build time, Wi-Fi stays off");
+        return None;
+    };
+    // SAFETY: the clone goes into the first controller. `switchable_task`
+    // drops that controller before it uses `wifi` for the next one.
+    let first = unsafe { wifi.clone_unchecked() };
+    let started = station_config(ssid, password)
+        .and_then(|config| Ok((init_wifi(first, Some(config.clone()))?, config)));
+    match started {
+        Ok(((controller, interface), config)) => {
+            let stack = start_stack(spawner, interface);
+            spawner.spawn(switchable_task(wifi, config, controller).expect("spawn wifi task"));
+            Some((stack, RadioSwitch { stack }))
+        }
+        Err(e) => {
+            warn!("Wi-Fi start failed: {e:?}");
+            None
+        }
+    }
+}
+
+/// `true`: radio on, `false`: off. See [`RadioSwitch`].
+static RADIO_REQUEST: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+/// The radio has been powered down.
+static RADIO_IS_OFF: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+/// Powers the Wi-Fi radio down and up; see [`start_switchable_wifi_from_env`].
+/// The network stack stays: it only sees its link go down and come back.
+pub struct RadioSwitch {
+    stack: Stack<'static>,
+}
+
+impl RadioSwitch {
+    /// Leaves the network, stops the Wi-Fi driver (which frees its memory)
+    /// and powers the radio down. Returns when that is done. Close all
+    /// connections first.
+    pub async fn off(&mut self) {
+        RADIO_IS_OFF.reset();
+        RADIO_REQUEST.signal(false);
+        RADIO_IS_OFF.wait().await;
+        // So a `wait_config_up` after `on` waits for the new link instead of
+        // seeing the old one's address.
+        if with_timeout(LINK_DOWN_TIMEOUT, self.stack.wait_config_down())
+            .await
+            .is_err()
+        {
+            warn!("the network stack didn't notice that the radio is off");
+        }
+    }
+
+    /// Powers the radio up and connects in the background, retrying until it
+    /// works. Wait for the network with [`Stack::wait_config_up`].
+    pub fn on(&mut self) {
+        RADIO_REQUEST.signal(true);
+    }
+}
+
+/// Waits until [`RadioSwitch`] asks for `on`.
+async fn radio_request(on: bool) {
+    while RADIO_REQUEST.wait().await != on {}
+}
+
+/// Keeps the station connected while the radio is switched on.
+#[embassy_executor::task]
+async fn switchable_task(
+    mut wifi: WIFI<'static>,
+    config: WifiConfig,
+    first: WifiController<'static>,
+) -> ! {
+    let mut first = Some(first);
+    loop {
+        let started = match first.take() {
+            Some(controller) => Ok(controller),
+            None => new_controller(wifi.reborrow(), Some(config.clone())),
+        };
+        match started {
+            Ok(mut controller) => {
+                select(keep_connected(&mut controller), radio_request(false)).await;
+                RSSI.store(0, Ordering::Relaxed);
+                // An error only means that it wasn't connected.
+                let _ = with_timeout(RECONNECT_DELAY, controller.disconnect_async()).await;
+                drop(controller);
+                info!("Wi-Fi radio off");
+            }
+            Err(e) => {
+                warn!("Wi-Fi start failed: {e:?}, retrying in 5 s");
+                if with_timeout(RECONNECT_DELAY, radio_request(false))
+                    .await
+                    .is_err()
+                {
+                    continue;
+                }
+            }
+        }
+        RADIO_IS_OFF.signal(());
+        radio_request(true).await;
+        info!("Wi-Fi radio on");
     }
 }
 
@@ -230,6 +355,11 @@ pub async fn check_dns(stack: Stack<'_>, host: &str) {
 
 #[embassy_executor::task]
 async fn connection_task(mut controller: WifiController<'static>) -> ! {
+    keep_connected(&mut controller).await
+}
+
+/// Connects, and reconnects whenever the link drops, forever.
+async fn keep_connected(controller: &mut WifiController<'_>) -> ! {
     loop {
         if controller.is_connected() {
             // Refresh the signal strength every few seconds until the link drops.
