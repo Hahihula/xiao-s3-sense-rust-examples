@@ -164,22 +164,36 @@ pub fn start_switchable_wifi_from_env(
         info!("WIFI_SSID not set at build time, Wi-Fi stays off");
         return None;
     };
-    // SAFETY: the clone goes into the first controller. `switchable_task`
-    // drops that controller before it uses `wifi` for the next one.
-    let first = unsafe { wifi.clone_unchecked() };
     let started = station_config(ssid, password)
-        .and_then(|config| Ok((init_wifi(first, Some(config.clone()))?, config)));
+        .and_then(|config| start_switchable_wifi(spawner, wifi, config));
     match started {
-        Ok(((controller, interface), config)) => {
-            let stack = start_stack(spawner, interface);
-            spawner.spawn(switchable_task(wifi, config, controller).expect("spawn wifi task"));
-            Some((stack, RadioSwitch { stack }))
-        }
+        Ok(started) => Some(started),
         Err(e) => {
             warn!("Wi-Fi start failed: {e:?}");
             None
         }
     }
+}
+
+/// Connects with `config` (see [`station_config`]) and starts the network
+/// stack, with a [`RadioSwitch`] to power the radio down and up again. For
+/// credentials that are only known at run time. Call at most once.
+///
+/// # Errors
+///
+/// If the Wi-Fi driver doesn't start.
+pub fn start_switchable_wifi(
+    spawner: &Spawner,
+    wifi: WIFI<'static>,
+    config: WifiConfig,
+) -> Result<(Stack<'static>, RadioSwitch), WifiError> {
+    // SAFETY: the clone goes into the first controller. `switchable_task`
+    // drops that controller before it uses `wifi` for the next one.
+    let first = unsafe { wifi.clone_unchecked() };
+    let (controller, interface) = init_wifi(first, Some(config.clone()))?;
+    let stack = start_stack(spawner, interface);
+    spawner.spawn(switchable_task(wifi, config, controller).expect("spawn wifi task"));
+    Ok((stack, RadioSwitch { stack }))
 }
 
 /// `true`: radio on, `false`: off. See [`RadioSwitch`].

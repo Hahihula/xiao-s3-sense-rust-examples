@@ -107,6 +107,8 @@ pub enum FrameSize {
     Hd,
     /// 1600 x 1200
     Uxga,
+    /// 1920 x 1080, cropped from the sensor (not scaled)
+    Fhd,
     /// 2048 x 1536, the full sensor
     Qxga,
 }
@@ -122,18 +124,20 @@ impl FrameSize {
             FrameSize::Xga => (1024, 768),
             FrameSize::Hd => (1280, 720),
             FrameSize::Uxga => (1600, 1200),
+            FrameSize::Fhd => (1920, 1080),
             FrameSize::Qxga => (2048, 1536),
         }
     }
 
     /// All sizes, smallest first.
-    pub const ALL: [FrameSize; 7] = [
+    pub const ALL: [FrameSize; 8] = [
         FrameSize::Qvga,
         FrameSize::Vga,
         FrameSize::Svga,
         FrameSize::Xga,
         FrameSize::Hd,
         FrameSize::Uxga,
+        FrameSize::Fhd,
         FrameSize::Qxga,
     ];
 
@@ -147,6 +151,7 @@ impl FrameSize {
             FrameSize::Xga => "xga",
             FrameSize::Hd => "hd",
             FrameSize::Uxga => "uxga",
+            FrameSize::Fhd => "fhd",
             FrameSize::Qxga => "qxga",
         }
     }
@@ -160,7 +165,7 @@ impl FrameSize {
     /// The sensor window for the frame's aspect ratio (`ratio_table`).
     const fn window(self) -> Window {
         match self {
-            FrameSize::Hd => RATIO_16X9,
+            FrameSize::Hd | FrameSize::Fhd => RATIO_16X9,
             _ => RATIO_4X3,
         }
     }
@@ -345,6 +350,19 @@ impl<'d> Ov3660<'d> {
             self.write(reg, value as u8)?;
         }
         Ok(())
+    }
+
+    /// Sets the length of a frame in sensor lines, blanking included (the
+    /// VTS register). More lines than [`set_frame_size`](Self::set_frame_size)
+    /// sets lower the frame rate in proportion: VGA has 783 lines and sends
+    /// 27.7 frames/s. The picture itself is read out as fast as before,
+    /// followed by a longer pause. The next `set_frame_size` undoes it.
+    ///
+    /// # Errors
+    ///
+    /// If a register write isn't acknowledged.
+    pub fn set_total_lines(&mut self, lines: u16) -> Result<(), I2cError> {
+        self.write_pair(Y_TOTAL_SIZE_H, lines)
     }
 
     /// esp32-camera's `set_framesize()` for JPEG with a 20 MHz XCLK.
@@ -680,6 +698,7 @@ const X_ADDR_ST_H: u16 = 0x3800;
 const X_ADDR_END_H: u16 = 0x3804;
 const X_OUTPUT_SIZE_H: u16 = 0x3808;
 const X_TOTAL_SIZE_H: u16 = 0x380c;
+const Y_TOTAL_SIZE_H: u16 = 0x380e;
 const X_OFFSET_H: u16 = 0x3810;
 const X_INCREMENT: u16 = 0x3814;
 const Y_INCREMENT: u16 = 0x3815;

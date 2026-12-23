@@ -14,6 +14,8 @@
 //! leave the register's CRC7 field at 0, and `embedded-sdmmc` rejects those
 //! (`RegisterReadError`) even though every other access works.
 
+use core::cell::Cell;
+
 use embedded_hal::spi::{Operation, SpiDevice};
 use embedded_hal_bus::spi::ExclusiveDevice;
 /// The FAT file system crate [`SdCard`] plugs into, re-exported so you use
@@ -42,6 +44,12 @@ pub const MAX_CLOCK: Rate = Rate::from_mhz(25);
 
 /// CMD9 (SEND_CSD) with argument 0 and its CRC7.
 const CMD9: [u8; 6] = [0x40 | 9, 0, 0, 0, 0, 0xAF];
+/// CMD0 (GO_IDLE_STATE) with its CRC7.
+const CMD0: [u8; 6] = [0x40, 0, 0, 0, 0, 0x95];
+/// The answer to CMD0: idle, no errors.
+const R1_IDLE: u8 = 0x01;
+/// How often [`SdCard`] asks for a card before it reports that there is none.
+const PROBE_ATTEMPTS: usize = 5;
 /// Start token of a data block.
 const DATA_START: u8 = 0xFE;
 
@@ -70,6 +78,8 @@ pub struct CardInfo {
 /// The microSD card.
 pub struct SdCard<'d> {
     inner: Inner<'d>,
+    /// The card was identified and not [`reset`](SdCard::reset) since.
+    ready: Cell<bool>,
 }
 
 impl<'d> SdCard<'d> {
@@ -106,13 +116,59 @@ impl<'d> SdCard<'d> {
         };
         Ok(Self {
             inner: embedded_sdmmc::SdCard::new(device, Delay::new()),
+            ready: Cell::new(false),
         })
     }
 
     /// Initialises the card if needed and returns its type, or `None` if no
     /// card answers.
     pub fn card_type(&self) -> Option<CardType> {
-        self.inner.get_card_type()
+        // `embedded-sdmmc` tries for many seconds, blocking, if there is no
+        // card: only let it start when one answers.
+        if !self.ready.get() && !self.probe() {
+            return None;
+        }
+        let card_type = self.inner.get_card_type();
+        self.ready.set(card_type.is_some());
+        card_type
+    }
+
+    /// Forgets the card and goes back to the identification clock, so that
+    /// the next access identifies it again. Call it after an error: the card
+    /// may have been pulled out or swapped.
+    pub fn reset(&self) {
+        self.ready.set(false);
+        self.inner.mark_card_uninit();
+        // Only fails for unsupported frequencies; this one was accepted before.
+        let _ = self.set_clock(INIT_CLOCK);
+    }
+
+    /// Whether a card answers CMD0. Takes a few milliseconds. The card must
+    /// be identified afterwards.
+    fn probe(&self) -> bool {
+        self.inner.spi(|device| {
+            (0..PROBE_ATTEMPTS).any(|_| {
+                // Clocks with CS high, as after power-up.
+                if device.bus_mut().write(&[0xFF; 32]).is_err() {
+                    return false;
+                }
+                let mut buf = [0xFF; CMD0.len() + 10];
+                buf[..CMD0.len()].copy_from_slice(&CMD0);
+                device
+                    .transaction(&mut [Operation::TransferInPlace(&mut buf)])
+                    .is_ok()
+                    && buf[CMD0.len()..].contains(&R1_IDLE)
+            })
+        })
+    }
+
+    /// Identifies the card if that is still to be done.
+    fn ensure_ready(&self) -> Result<(), SdCardError> {
+        if self.ready.get() || self.card_type().is_some() {
+            Ok(())
+        } else {
+            Err(SdCardError::CardNotFound)
+        }
     }
 
     /// Reads the CSD register (initialising the card if needed).
@@ -178,10 +234,12 @@ impl BlockDevice for SdCard<'_> {
     type Error = SdCardError;
 
     fn read(&self, blocks: &mut [Block], start: BlockIdx) -> Result<(), SdCardError> {
+        self.ensure_ready()?;
         self.inner.read(blocks, start)
     }
 
     fn write(&self, blocks: &[Block], start: BlockIdx) -> Result<(), SdCardError> {
+        self.ensure_ready()?;
         self.inner.write(blocks, start)
     }
 

@@ -529,7 +529,8 @@ the `build.rs` of `examples/` for the target, the linker setup and the toolchain
 `xiao-esp32s3-sense-app` builds Mbed TLS from C source, so it needs CMake and the Xtensa GCC
 from `export-esp.sh` (see [Requirements](#requirements)). Wi-Fi credentials can come from
 anywhere at run time: `net::station_config(ssid, password)`, then `net::init_wifi` and
-`net::start_wifi`; `net::start_wifi_from_env` is the shortcut the demos use, reading
+`net::start_wifi` (or `net::start_switchable_wifi` to switch the radio off and on);
+`net::start_wifi_from_env` is the shortcut the demos use, reading
 `WIFI_SSID` / `WIFI_PASSWORD` at build time. The library never logs the Wi-Fi password, a
 bot token, or an HTTPS request path.
 

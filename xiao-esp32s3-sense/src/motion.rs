@@ -38,6 +38,10 @@ pub struct Config {
     /// Consecutive frames over [`Config::min_changed_permille`] needed for
     /// motion, so a single odd frame (a damaged JPEG, a flash) is ignored.
     pub min_frames: u8,
+    /// How slowly a change that stays becomes part of the background: its
+    /// difference shrinks by 1/`fade` per frame. Lower it with the frame rate
+    /// to keep the same time.
+    pub fade: u8,
 }
 
 impl Default for Config {
@@ -47,6 +51,7 @@ impl Default for Config {
             min_changed_permille: 15,
             warm_up: 150,
             min_frames: 3,
+            fade: 64,
         }
     }
 }
@@ -129,6 +134,7 @@ impl MotionDetector {
         let offset = (sum_now - sum_bg) / CELLS as i32;
 
         let threshold = i32::from(self.config.threshold) * FRAC;
+        let fade = i32::from(self.config.fade.max(1));
         let mut changed = 0u16;
         for (bg, &g) in self.background.iter_mut().zip(&grid) {
             let now = g * FRAC;
@@ -136,7 +142,7 @@ impl MotionDetector {
             if diff.abs() > threshold {
                 changed += 1;
                 // Changed: adapt slowly (an object that stays merges in).
-                *bg += (now - *bg) / 64;
+                *bg += (now - *bg) / fade;
             } else {
                 // Unchanged: follow the scene (and the exposure) quickly.
                 *bg += (now - *bg) / 4;
@@ -270,6 +276,22 @@ mod tests {
             last = d.update(&with_object(scene(f, 3), 59, 20), SIZE);
         }
         assert!(!last.detected, "{last:?}");
+    }
+
+    #[test]
+    fn lower_fade_absorbs_a_parked_object_sooner() {
+        let frames_until_quiet = |fade| {
+            let mut d = warmed_up();
+            d.set_config(Config {
+                fade,
+                ..Config::default()
+            });
+            (0..1000)
+                .skip(5)
+                .find(|&f| !d.update(&with_object(scene(f, 3), 30, 20), SIZE).detected && f > 10)
+                .unwrap()
+        };
+        assert!(frames_until_quiet(24) * 2 < frames_until_quiet(64));
     }
 
     #[test]
